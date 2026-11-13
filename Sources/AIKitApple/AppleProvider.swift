@@ -33,8 +33,8 @@ public struct AppleProviderSettings: Sendable {
 }
 
 public protocol AppleProvider: Sendable {
-  func languageModel() -> any LanguageModel
-  func languageModel(_ settings: AppleLanguageModelSettings) -> any LanguageModel
+  func languageModel() -> any AIKitProviders.LanguageModel
+  func languageModel(_ settings: AppleLanguageModelSettings) -> any AIKitProviders.LanguageModel
 }
 
 public struct AppleProviderClient: AppleProvider, Sendable {
@@ -44,11 +44,11 @@ public struct AppleProviderClient: AppleProvider, Sendable {
     self.settings = settings
   }
 
-  public func languageModel() -> any LanguageModel {
+  public func languageModel() -> any AIKitProviders.LanguageModel {
     AppleLanguageModel(settings: settings.languageModel)
   }
 
-  public func languageModel(_ settings: AppleLanguageModelSettings) -> any LanguageModel {
+  public func languageModel(_ settings: AppleLanguageModelSettings) -> any AIKitProviders.LanguageModel {
     AppleLanguageModel(settings: settings)
   }
 }

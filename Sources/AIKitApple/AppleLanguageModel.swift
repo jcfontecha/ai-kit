@@ -2,7 +2,7 @@ import Foundation
 import FoundationModels
 import AIKitProviders
 
-struct AppleLanguageModel: LanguageModel, Sendable {
+struct AppleLanguageModel: AIKitProviders.LanguageModel, Sendable {
   let id: String
   let capabilities: ModelCapabilities = [.toolCalling, .jsonSchemaOutput]
   let supportedURLs: SupportedURLPatterns = [:]
