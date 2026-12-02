@@ -1,99 +1,212 @@
 import SwiftUI
 import AIKit
 
-/// Collapsed representation of a run of consecutive tool calls (e.g. "Found
-/// exercises" ×12). Expanding reveals each underlying call rendered through the
-/// normal tool dispatch, so host-registered per-tool renderers still apply.
+/// Collapsed representation of a run of consecutive work-log items (tool calls and optionally
+/// interleaved reasoning traces), modeled after T3 Code's `TimelineWorkGroupRows`.
+///
+/// - While actively streaming, displays the live step with shimmer and step counter.
+/// - When completed and collapsed, summarizes the run into one scannable line
+///   (e.g. "Read 3 files, ran 2 commands" or "Found exercises · 8").
+/// - When expanded, reveals a tight vertical stack of compact rows (capped with an
+///   internal scroll container + edge fades for long runs).
 struct ToolGroupPartView: View {
-  let tools: [ChatToolPart]
-  let statusStrings: ToolStatusStrings
-  var icon: Image = Image(systemName: "wrench.and.screwdriver")
-  /// Replaces the collapsed header label. When set the view renders flat (no
-  /// glass surface) so the host can match its own tool-call rows.
+  let items: [WorkLogItem]
+  let toolStatusStrings: [String: ToolStatusStrings]
+  let defaultStatusStrings: ToolStatusStrings
+  /// Replaces the collapsed header label when provided by the host app.
   var header: ToolGroupHeaderRenderer?
-  let childView: (ChatToolPart) -> AnyView
+  let toolChildView: (ChatToolPart) -> AnyView
+  let reasoningTextView: (String) -> AnyView
+
+  @Environment(\.assistantMessageToolSummaryProvider) private var summaryProvider
 
   @State private var isExpanded = false
+  @State private var showTopFade = false
+  @State private var showBottomFade = false
+
+  private let maxUnscrolledRows = 8
+  private let expandedScrollMaxHeight: CGFloat = 264
+
+  private var tools: [ChatToolPart] {
+    items.compactMap { item in
+      guard case .tool(let tool) = item else { return nil }
+      return tool
+    }
+  }
 
   var body: some View {
     if let header {
+      let resolvedStrings = toolStatusStrings[tools.first?.toolName ?? ""] ?? defaultStatusStrings
       DisclosureGroup(isExpanded: $isExpanded) {
-        groupChildren
+        expandedChildren
+          .padding(.top, 8)
       } label: {
-        header(tools, statusStrings)
+        header(tools, resolvedStrings)
       }
     } else {
-      defaultBody
+      compactBody
     }
   }
 
-  private var defaultBody: some View {
-    let status = aggregateStatus()
+  private var compactBody: some View {
+    let groupSummary = ToolWorkPresentation.summarizeGroup(
+      items: items,
+      toolStatusStrings: toolStatusStrings,
+      defaultStatusStrings: defaultStatusStrings,
+      provider: summaryProvider
+    )
 
-    return DisclosureGroup(isExpanded: $isExpanded) {
-      groupChildren
-    } label: {
-      HStack(spacing: 10) {
-        icon
-        Text(status.label)
-          .font(.subheadline.weight(.medium))
-        CountBadge(count: tools.count)
-        Spacer()
+    if groupSummary.isLoading, let liveItem = ToolWorkPresentation.activeLiveItem(in: items) {
+      let liveHeader = resolveLiveHeader(for: liveItem)
+      return AnyView(
+        WorkLogRow(
+          iconName: liveHeader.iconName,
+          action: liveHeader.action,
+          detail: liveHeader.detail,
+          usesMonospaceDetail: liveHeader.usesMonospaceDetail,
+          prefersMiddleTruncation: liveHeader.prefersMiddleTruncation,
+          trailingBadge: items.count > 1 ? "\(items.count)" : nil,
+          isLoading: true,
+          isError: groupSummary.hasFailure,
+          isExpandable: true,
+          isExpanded: isExpanded,
+          onToggle: { isExpanded.toggle() }
+        ) {
+          expandedChildren
+        }
+      )
+    }
+
+    return AnyView(
+      WorkLogRow(
+        iconName: groupSummary.iconName,
+        action: groupSummary.label,
+        isLoading: false,
+        isError: groupSummary.hasFailure,
+        isExpandable: true,
+        isExpanded: isExpanded,
+        onToggle: { isExpanded.toggle() }
+      ) {
+        expandedChildren
       }
-    }
-    .padding(12)
-    .glassSurface(cornerRadius: 16, interactive: false, tint: status.tint)
+    )
   }
 
-  private var groupChildren: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      ForEach(Array(tools.enumerated()), id: \.offset) { _, tool in
-        childView(tool)
+  @ViewBuilder
+  private var expandedChildren: some View {
+    let listContent = VStack(alignment: .leading, spacing: 2) {
+      ForEach(items) { item in
+        switch item {
+        case .tool(let tool):
+          toolChildView(tool)
+        case .reasoning(_, let text, let isStreaming):
+          FoldedReasoningRow(text: text, isStreaming: isStreaming) {
+            reasoningTextView(text)
+          }
+        }
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(.top, 10)
+
+    if items.count > maxUnscrolledRows {
+      ScrollView(.vertical, showsIndicators: true) {
+        listContent
+          .padding(.vertical, 2)
+      }
+      .frame(maxHeight: expandedScrollMaxHeight)
+      .onScrollGeometryChange(for: VerticalScrollEdgeState.self) { geometry in
+        let maxOffset = max(0, geometry.contentSize.height - geometry.containerSize.height)
+        return VerticalScrollEdgeState(
+          top: geometry.contentOffset.y > 2,
+          bottom: maxOffset - geometry.contentOffset.y > 2
+        )
+      } action: { _, edges in
+        showTopFade = edges.top
+        showBottomFade = edges.bottom
+      }
+      .mask {
+        VStack(spacing: 0) {
+          if showTopFade {
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+              .frame(height: 14)
+          }
+          Rectangle().fill(.black)
+          if showBottomFade {
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+              .frame(height: 14)
+          }
+        }
+      }
+    } else {
+      listContent
+    }
   }
 
-  private func aggregateStatus() -> (label: String, tint: Color?) {
-    if tools.contains(where: { isLoading($0.state) }) {
-      return (statusStrings.loading, nil)
-    }
-    if tools.contains(where: { isError($0.state) }) {
-      return (statusStrings.error, Color.red.opacity(0.10))
-    }
-    return (statusStrings.success, nil)
+  private struct LiveHeader {
+    let iconName: String
+    let action: String
+    let detail: String?
+    let usesMonospaceDetail: Bool
+    let prefersMiddleTruncation: Bool
   }
 
-  private func isLoading(_ state: ChatToolPart.State) -> Bool {
-    switch state {
-    case .inputStreaming, .inputAvailable:
-      return true
-    default:
-      return false
-    }
-  }
-
-  private func isError(_ state: ChatToolPart.State) -> Bool {
-    switch state {
-    case .outputError, .outputDenied:
-      return true
-    default:
-      return false
+  private func resolveLiveHeader(for item: WorkLogItem) -> LiveHeader {
+    switch item {
+    case .tool(let tool):
+      let resolvedStrings = toolStatusStrings[tool.toolName] ?? defaultStatusStrings
+      let summary = ToolWorkPresentation.summarize(
+        tool: tool,
+        statusStrings: resolvedStrings,
+        provider: summaryProvider
+      )
+      return LiveHeader(
+        iconName: summary.iconName,
+        action: summary.action,
+        detail: summary.detail,
+        usesMonospaceDetail: summary.usesMonospaceDetail,
+        prefersMiddleTruncation: summary.prefersMiddleTruncation
+      )
+    case .reasoning(_, let text, let isStreaming):
+      let preview = ToolWorkPresentation.compactReasoningPreview(text)
+      return LiveHeader(
+        iconName: "brain",
+        action: isStreaming ? "Thinking" : "Thought",
+        detail: preview.isEmpty ? nil : preview,
+        usesMonospaceDetail: false,
+        prefersMiddleTruncation: false
+      )
     }
   }
 }
 
-private struct CountBadge: View {
-  let count: Int
+private struct FoldedReasoningRow<Content: View>: View {
+  let text: String
+  let isStreaming: Bool
+  @ViewBuilder let content: () -> Content
+
+  @State private var isExpanded = false
 
   var body: some View {
-    Text("\(count)")
-      .font(.caption2.weight(.semibold))
-      .monospacedDigit()
-      .foregroundStyle(.secondary)
-      .padding(.horizontal, 7)
-      .padding(.vertical, 2)
-      .background(.quaternary, in: Capsule())
+    let preview = ToolWorkPresentation.compactReasoningPreview(text)
+    let hasBody = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+
+    WorkLogRow(
+      iconName: "brain",
+      action: isStreaming ? "Thinking" : "Thought",
+      detail: preview.isEmpty ? nil : preview,
+      isLoading: isStreaming,
+      isExpandable: hasBody,
+      isExpanded: isExpanded,
+      onToggle: { isExpanded.toggle() }
+    ) {
+      content()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(0.92)
+    }
   }
+}
+
+private struct VerticalScrollEdgeState: Equatable {
+  let top: Bool
+  let bottom: Bool
 }

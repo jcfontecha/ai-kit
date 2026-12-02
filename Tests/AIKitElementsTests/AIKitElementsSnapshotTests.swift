@@ -288,18 +288,97 @@ final class AIKitElementsSnapshotTests: XCTestCase {
 
     SnapshotTesting.assertSnapshotImage(view, size: size)
   }
+
+  func testSnapshot_codingAssistant_markdownAndWorkLog_light() {
+    let size = CGSize(width: 440, height: 820)
+    let view = snapshotRoot(codingAssistantSampleView(), size: size, colorScheme: .light)
+    SnapshotTesting.assertSnapshotImage(view, size: size)
+  }
+
+  func testSnapshot_codingAssistant_markdownAndWorkLog_dark() {
+    let size = CGSize(width: 440, height: 820)
+    let view = snapshotRoot(codingAssistantSampleView(), size: size, colorScheme: .dark)
+    SnapshotTesting.assertSnapshotImage(view, size: size)
+  }
+
+  private func codingAssistantSampleView() -> some View {
+    let parts: [ChatMessagePart] = [
+      .reasoning(.init(id: "r-1", text: "Inspecting CacheStore.swift", state: .done)),
+      .tool(.init(
+        toolCallID: "t-1",
+        toolName: "read_file",
+        input: .object(["file_path": .string("Sources/AIKit/Storage/CacheStore.swift")]),
+        output: .string("actor CacheStore {}"),
+        state: .outputAvailable(preliminary: false)
+      )),
+      .stepStart,
+      .tool(.init(
+        toolCallID: "t-2",
+        toolName: "edit_file",
+        input: .object(["file_path": .string("Sources/AIKit/Storage/CacheStore.swift")]),
+        output: .string("Updated"),
+        state: .outputAvailable(preliminary: false)
+      )),
+      .stepStart,
+      .tool(.init(
+        toolCallID: "t-3",
+        toolName: "bash",
+        input: .object(["command": .string("swift test --filter CacheStoreTests")]),
+        output: .string("Passed"),
+        state: .outputAvailable(preliminary: false)
+      )),
+      .text(.init(
+        id: "txt-1",
+        text: """
+        ## Root Cause
+
+        `CacheStore.value(for:loader:)` suspended across `await loader()` before recording the key.
+
+        ### Strategy Comparison
+
+        | Strategy | Cost | Memory |
+        | --- | --- | --- |
+        | **In-flight + LRU** | `O(1)` | Bounded |
+        | **TTL-only** | `O(1)` | Burst-bound |
+
+        ```swift title=CacheStore.swift
+        public actor CacheStore<Key: Hashable, Value> {
+          private var inFlight: [Key: Task<Value, Error>] = [:]
+        }
+        ```
+
+        ```diff title=CacheStore.swift
+        @@ -12,2 +12,3 @@
+        -  let value = try await loader()
+        +  if let task = inFlight[key] { return try await task.value }
+        +  let value = try await loader()
+        ```
+        """,
+        state: .done
+      )),
+    ]
+
+    var theme = ChatTheme.codingAssistant
+    theme.markdown.style.codeBlockDefaultWrapped = true
+    return AssistantMessage(messageID: "coding-1", parts: parts)
+      .chatTheme(theme)
+  }
 }
 
 @MainActor
-private func snapshotRoot<V: View>(_ view: V, size: CGSize) -> some View {
+private func snapshotRoot<V: View>(
+  _ view: V,
+  size: CGSize,
+  colorScheme: ColorScheme = .light
+) -> some View {
   ZStack {
-    Color.white
+    (colorScheme == .dark ? Color(red: 0.08, green: 0.08, blue: 0.09) : Color.white)
     view
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .padding(16)
   }
   .frame(width: size.width, height: size.height)
-  .environment(\.colorScheme, .light)
+  .environment(\.colorScheme, colorScheme)
   .environment(\.layoutDirection, .leftToRight)
   .environment(\.locale, Locale(identifier: "en_US_POSIX"))
   .environment(\.timeZone, TimeZone(secondsFromGMT: 0)!)

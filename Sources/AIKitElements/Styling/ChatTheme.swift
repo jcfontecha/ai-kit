@@ -24,9 +24,14 @@ public struct ChatTheme: Sendable {
 
   public struct Tool: Sendable {
     public var defaultStatusStrings: ToolStatusStrings
+    public var defaultGrouping: ToolGrouping?
 
-    public init(defaultStatusStrings: ToolStatusStrings = .standard) {
+    public init(
+      defaultStatusStrings: ToolStatusStrings = .standard,
+      defaultGrouping: ToolGrouping? = .workLog
+    ) {
       self.defaultStatusStrings = defaultStatusStrings
+      self.defaultGrouping = defaultGrouping
     }
   }
 
@@ -126,6 +131,22 @@ public struct ChatTheme: Sendable {
   }
 
   public static let standard = ChatTheme()
+
+  /// Preset tuned for coding-assistant workflows: compact work-log rows,
+  /// heterogeneous tool + reasoning grouping, compact headings, framed code blocks,
+  /// and diagnostics-style tables.
+  public static let codingAssistant = ChatTheme(
+    spacing: .init(
+      messageRow: 18,
+      messageStack: 28,
+      contentPadding: .init(top: 14, leading: 16, bottom: 14, trailing: 16)
+    ),
+    tool: .init(
+      defaultStatusStrings: .standard,
+      defaultGrouping: .workLog
+    ),
+    markdown: .init(style: .init())
+  )
 }
 
 private struct ChatThemeKey: EnvironmentKey {

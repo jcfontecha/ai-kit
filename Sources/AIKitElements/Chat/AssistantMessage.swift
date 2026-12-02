@@ -72,30 +72,44 @@ public struct ToolStatusStrings: Hashable, Sendable {
   }
 }
 
-/// Controls whether consecutive tool-call parts collapse into a single
-/// badged, expandable row (e.g. "Found exercises" ×12) instead of stacking.
+/// Controls whether consecutive tool-call parts (and optionally interleaved reasoning)
+/// collapse into a single expandable work-log row instead of stacking vertically.
 ///
-/// Grouping is opt-in: absent this configuration each tool call renders as its
-/// own row exactly as before. Apply via `assistantMessageToolGrouping(_:)`.
+/// Apply via `assistantMessageToolGrouping(_:)` or configure `ChatTheme.Tool.defaultGrouping`.
 public struct ToolGrouping: Sendable {
-  /// Minimum run length before a group collapses. Runs shorter than this render
-  /// as individual rows. Clamped to at least 2.
+  /// Minimum tool-call run length before a group collapses. Clamped to at least 2.
   public var minimumCount: Int
 
+  /// When `true`, reasoning parts interleaved between tool calls fold into the same
+  /// work-log group (matching T3 Code) rather than splitting it.
+  public var includesReasoning: Bool
+
   /// Returns `true` when an adjacent pair of tool calls belongs in the same group.
-  /// Only consecutive parts are ever compared.
+  /// Only consecutive tool calls (optionally separated by reasoning when `includesReasoning`
+  /// is `true`) are compared.
   public var canGroup: @Sendable (_ previous: ChatToolPart, _ next: ChatToolPart) -> Bool
 
   public init(
     minimumCount: Int = 2,
+    includesReasoning: Bool = false,
     canGroup: @escaping @Sendable (_ previous: ChatToolPart, _ next: ChatToolPart) -> Bool
   ) {
     self.minimumCount = max(2, minimumCount)
+    self.includesReasoning = includesReasoning
     self.canGroup = canGroup
   }
 
   /// Collapses runs of consecutive calls to the same tool name.
-  public static let sameTool = ToolGrouping { $0.toolName == $1.toolName }
+  public static let sameTool = ToolGrouping(minimumCount: 2, includesReasoning: false) {
+    $0.toolName == $1.toolName
+  }
+
+  /// T3 Code–style work-log grouping: collapses consecutive mixed tool calls and any
+  /// interleaved reasoning traces into a single expandable summary row, while always
+  /// preserving mid-turn Markdown prose and pending approval requests outside the fold.
+  public static let workLog = ToolGrouping(minimumCount: 2, includesReasoning: true) { _, _ in
+    true
+  }
 }
 
 public struct ToolDefaultRenderContext {
@@ -150,6 +164,17 @@ private struct ToolGroupHeaderRendererStore: @unchecked Sendable {
   var value: ToolGroupHeaderRenderer?
 }
 
+private struct ToolSummaryProviderStore: @unchecked Sendable {
+  var value: ToolSummaryProvider?
+}
+
+/// Distinguishes "unset in environment" (inherit `chatTheme.tool.defaultGrouping`)
+/// from an explicit `.assistantMessageToolGrouping(nil)` override.
+private enum ToolGroupingOverride: Sendable {
+  case inheritTheme
+  case explicit(ToolGrouping?)
+}
+
 private struct AssistantMessageToolRenderersKey: EnvironmentKey {
   static let defaultValue = ToolRendererStore(value: [:])
 }
@@ -167,7 +192,7 @@ private struct AssistantMessageDefaultToolStatusStringsKey: EnvironmentKey {
 }
 
 private struct AssistantMessageToolGroupingKey: EnvironmentKey {
-  static let defaultValue: ToolGrouping? = nil
+  static let defaultValue: ToolGroupingOverride = .inheritTheme
 }
 
 private struct ToolTransitionStore: @unchecked Sendable {
@@ -202,7 +227,11 @@ private struct AssistantMessageToolGroupHeaderRendererKey: EnvironmentKey {
   static let defaultValue = ToolGroupHeaderRendererStore(value: nil)
 }
 
-private extension EnvironmentValues {
+private struct AssistantMessageToolSummaryProviderKey: EnvironmentKey {
+  static let defaultValue = ToolSummaryProviderStore(value: nil)
+}
+
+extension EnvironmentValues {
   var assistantMessageShowsReasoning: Bool {
     get { self[AssistantMessageShowsReasoningKey.self] }
     set { self[AssistantMessageShowsReasoningKey.self] = newValue }
@@ -228,7 +257,7 @@ private extension EnvironmentValues {
     set { self[AssistantMessageDefaultToolStatusStringsKey.self] = newValue }
   }
 
-  var assistantMessageToolGrouping: ToolGrouping? {
+  fileprivate var assistantMessageToolGroupingOverride: ToolGroupingOverride {
     get { self[AssistantMessageToolGroupingKey.self] }
     set { self[AssistantMessageToolGroupingKey.self] = newValue }
   }
@@ -267,6 +296,11 @@ private extension EnvironmentValues {
     get { self[AssistantMessageToolGroupHeaderRendererKey.self].value }
     set { self[AssistantMessageToolGroupHeaderRendererKey.self] = .init(value: newValue) }
   }
+
+  var assistantMessageToolSummaryProvider: ToolSummaryProvider? {
+    get { self[AssistantMessageToolSummaryProviderKey.self].value }
+    set { self[AssistantMessageToolSummaryProviderKey.self] = .init(value: newValue) }
+  }
 }
 
 public extension View {
@@ -286,24 +320,25 @@ public extension View {
     environment(\.assistantMessageDefaultToolStatusStrings, statusStrings)
   }
 
-  /// Collapses consecutive tool-call rows into a single badged, expandable row.
-  /// Pass `nil` (the default) to render every tool call on its own row.
+  /// Collapses consecutive tool-call rows into a single expandable work-log row.
+  /// Pass `nil` to disable grouping and render every tool call on its own row.
   func assistantMessageToolGrouping(_ grouping: ToolGrouping?) -> some View {
-    environment(\.assistantMessageToolGrouping, grouping)
+    environment(\.assistantMessageToolGroupingOverride, .explicit(grouping))
+  }
+
+  /// Customizes how compact work-log tool rows and group summaries label and categorize tool calls.
+  func assistantMessageToolSummaryProvider(_ provider: @escaping ToolSummaryProvider) -> some View {
+    environment(\.assistantMessageToolSummaryProvider, provider)
   }
 
   /// Transition applied to tool-call rows (individual and grouped) as they are
-  /// inserted or removed. Defaults to `.identity` (no transition). The host must
-  /// also drive an animated transaction — e.g. `.animation(_, value:)` on the
-  /// message — for the transition to actually play; streamed part mutations are
-  /// not wrapped in an animation by the framework.
+  /// inserted or removed. Defaults to `.identity` (no transition).
   func assistantMessageToolTransition(_ transition: AnyTransition) -> some View {
     environment(\.assistantMessageToolTransition, transition)
   }
 
   /// Replaces the collapsed header of a grouped tool run so it can match the
-  /// host app's tool-call rows. Defaults to the built-in wrench glyph + glass
-  /// surface when unset.
+  /// host app's tool-call rows.
   func assistantMessageToolGroupHeaderRenderer(_ renderer: @escaping ToolGroupHeaderRenderer) -> some View {
     environment(\.assistantMessageToolGroupHeaderRenderer, renderer)
   }
@@ -336,9 +371,7 @@ public extension View {
     modifier(AssistantMessageToolRendererModifier(toolName: toolName, renderer: renderer))
   }
 
-  /// Draws a server-emitted `data-*` part. A type with no registered renderer draws nothing —
-  /// which is what an unregistered key means in a dictionary lookup, and the same behaviour the
-  /// tool hook beside it already has.
+  /// Draws a server-emitted `data-*` part. A type with no registered renderer draws nothing.
   func assistantMessageDataRenderer(_ type: String, renderer: @escaping DataRenderer) -> some View {
     modifier(AssistantMessageDataRendererModifier(type: type, renderer: renderer))
   }
@@ -391,9 +424,7 @@ public extension View {
     }
   }
 
-  /// Replaces the reasoning disclosure's collapsed header (icon + label) so it
-  /// can match the host app's tool-call rows. Defaults to the built-in brain
-  /// glyph + secondary text when unset.
+  /// Replaces the reasoning disclosure's collapsed header (icon + label).
   func assistantMessageReasoningHeaderRenderer(_ renderer: @escaping ReasoningHeaderRenderer) -> some View {
     environment(\.assistantMessageReasoningHeaderRenderer, renderer)
   }
@@ -451,7 +482,7 @@ private struct AssistantMessageToolStatusStringsModifier: ViewModifier {
 
 /// Renders a single assistant `ChatMessage` body from `message.parts` (text, reasoning, tools, sources, files).
 ///
-/// This is the primary home for “interleaved part rendering” complexity (especially tools + approvals).
+/// Handles interleaved part rendering with T3 Code–style compact work-log grouping and semantic spacing.
 public struct AssistantMessage: View {
   public var messageID: String?
   public var parts: [ChatMessagePart]
@@ -461,7 +492,7 @@ public struct AssistantMessage: View {
   @Environment(\.assistantMessageDataRenderers) private var environmentDataRenderers
   @Environment(\.assistantMessageToolStatusStrings) private var environmentToolStatusStrings
   @Environment(\.assistantMessageDefaultToolStatusStrings) private var environmentDefaultToolStatusStrings
-  @Environment(\.assistantMessageToolGrouping) private var environmentToolGrouping
+  @Environment(\.assistantMessageToolGroupingOverride) private var environmentToolGroupingOverride
   @Environment(\.assistantMessageDefaultToolRenderer) private var environmentDefaultToolRenderer
   @Environment(\.assistantMessageOnToolApprovalResponse) private var environmentOnToolApprovalResponse
   @Environment(\.assistantMessageTextRenderer) private var environmentTextRenderer
@@ -481,6 +512,15 @@ public struct AssistantMessage: View {
     self.parts = parts
   }
 
+  private var resolvedToolGrouping: (grouping: ToolGrouping?, isAutomatic: Bool) {
+    switch environmentToolGroupingOverride {
+    case .inheritTheme:
+      return (chatTheme.tool.defaultGrouping, true)
+    case .explicit(let grouping):
+      return (grouping, false)
+    }
+  }
+
   public var body: some View {
     let resolvedShowsReasoning = environmentShowsReasoning
     let resolvedToolRenderers = environmentToolRenderers
@@ -491,70 +531,32 @@ public struct AssistantMessage: View {
     let resolvedOnToolApprovalResponse = environmentOnToolApprovalResponse
     let resolvedOnCopy = environmentOnCopy
     let resolvedOnRegenerate = environmentOnRegenerate
+    let groupingConfig = resolvedToolGrouping
+    let excludedTools: Set<String> = groupingConfig.isAutomatic ? Set(resolvedToolRenderers.keys) : []
+    let grouped = AssistantPartGrouper.group(
+      parts,
+      grouping: groupingConfig.grouping,
+      showsReasoning: resolvedShowsReasoning,
+      excludedToolNames: excludedTools
+    )
 
-    VStack(alignment: .leading, spacing: 14) {
-      ForEach(groupedParts(parts, grouping: environmentToolGrouping)) { part in
-        switch part.kind {
-        case .text(let text):
-          textView(text)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(grouped.enumerated()), id: \.element.id) { index, part in
+        let topSpacing = index == 0
+          ? 0
+          : spacingBetween(previous: grouped[index - 1].kind, current: part.kind)
 
-        case .reasoning(let text, let isStreaming):
-          if resolvedShowsReasoning {
-            ReasoningDisclosure(
-              isStreaming: isStreaming,
-              defaultOpen: false,
-              header: environmentReasoningHeaderRenderer
-            ) {
-              reasoningTextView(text)
-            }
-          }
-
-        case .tool(let tool):
-          toolView(
-            tool,
-            toolRenderers: resolvedToolRenderers,
-            toolStatusStrings: resolvedToolStatusStrings,
-            toolDefaultStatusStrings: resolvedToolDefaultStatusStrings,
-            toolDefaultRenderer: resolvedToolDefaultRenderer,
-            onToolApprovalResponse: resolvedOnToolApprovalResponse
-          )
-          .transition(environmentToolTransition)
-
-        case .toolGroup(let tools):
-          ToolGroupPartView(
-            tools: tools,
-            statusStrings: resolvedToolStatusStrings[tools.first?.toolName ?? ""] ?? resolvedToolDefaultStatusStrings,
-            header: environmentToolGroupHeaderRenderer
-          ) { tool in
-            AnyView(
-              toolView(
-                tool,
-                toolRenderers: resolvedToolRenderers,
-                toolStatusStrings: resolvedToolStatusStrings,
-                toolDefaultStatusStrings: resolvedToolDefaultStatusStrings,
-                toolDefaultRenderer: resolvedToolDefaultRenderer,
-                onToolApprovalResponse: resolvedOnToolApprovalResponse
-              )
-            )
-          }
-          .transition(environmentToolTransition)
-
-        case .fileGroup(let attachments):
-          FileAttachmentsRow(attachments: attachments)
-
-        case .sourceURL(let url, let title):
-          SourceLinkRow(url: url, title: title)
-
-        case .sourceDocument(let title, let filename, let mediaType):
-          SourceDocumentRow(title: title, filename: filename, mediaType: mediaType)
-
-        case .data(let type, let id, let value):
-          resolvedDataRenderers[type]?(DataRenderContext(id: id, value: value))
-
-        case .stepStart:
-          EmptyView()
-        }
+        partView(
+          part,
+          showsReasoning: resolvedShowsReasoning,
+          toolRenderers: resolvedToolRenderers,
+          dataRenderers: resolvedDataRenderers,
+          toolStatusStrings: resolvedToolStatusStrings,
+          toolDefaultStatusStrings: resolvedToolDefaultStatusStrings,
+          toolDefaultRenderer: resolvedToolDefaultRenderer,
+          onToolApprovalResponse: resolvedOnToolApprovalResponse
+        )
+        .padding(.top, topSpacing)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -577,6 +579,101 @@ public struct AssistantMessage: View {
         }
       }
     }
+  }
+
+  @ViewBuilder
+  private func partView(
+    _ part: AssistantGroupedPart,
+    showsReasoning: Bool,
+    toolRenderers: [String: ToolRenderer],
+    dataRenderers: [String: DataRenderer],
+    toolStatusStrings: [String: ToolStatusStrings],
+    toolDefaultStatusStrings: ToolStatusStrings,
+    toolDefaultRenderer: ToolDefaultRenderer?,
+    onToolApprovalResponse: @escaping (_ approvalID: String, _ approved: Bool, _ reason: String?) -> Void
+  ) -> some View {
+    switch part.kind {
+    case .text(let text):
+      textView(text)
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+    case .reasoning(let text, let isStreaming):
+      if showsReasoning {
+        ReasoningDisclosure(
+          isStreaming: isStreaming,
+          defaultOpen: false,
+          header: environmentReasoningHeaderRenderer
+        ) {
+          reasoningTextView(text)
+        }
+      }
+
+    case .tool(let tool):
+      toolView(
+        tool,
+        toolRenderers: toolRenderers,
+        toolStatusStrings: toolStatusStrings,
+        toolDefaultStatusStrings: toolDefaultStatusStrings,
+        toolDefaultRenderer: toolDefaultRenderer,
+        onToolApprovalResponse: onToolApprovalResponse
+      )
+      .transition(environmentToolTransition)
+
+    case .workGroup(let items):
+      ToolGroupPartView(
+        items: items,
+        toolStatusStrings: toolStatusStrings,
+        defaultStatusStrings: toolDefaultStatusStrings,
+        header: environmentToolGroupHeaderRenderer,
+        toolChildView: { tool in
+          AnyView(
+            toolView(
+              tool,
+              toolRenderers: toolRenderers,
+              toolStatusStrings: toolStatusStrings,
+              toolDefaultStatusStrings: toolDefaultStatusStrings,
+              toolDefaultRenderer: toolDefaultRenderer,
+              onToolApprovalResponse: onToolApprovalResponse
+            )
+          )
+        },
+        reasoningTextView: { text in
+          reasoningTextView(text)
+        }
+      )
+      .transition(environmentToolTransition)
+
+    case .fileGroup(let attachments):
+      FileAttachmentsRow(attachments: attachments)
+
+    case .sourceURL(let url, let title):
+      SourceLinkRow(url: url, title: title)
+
+    case .sourceDocument(let title, let filename, let mediaType):
+      SourceDocumentRow(title: title, filename: filename, mediaType: mediaType)
+
+    case .data(let type, let id, let value):
+      dataRenderers[type]?(DataRenderContext(id: id, value: value))
+
+    case .stepStart:
+      EmptyView()
+    }
+  }
+
+  private func spacingBetween(
+    previous: AssistantGroupedPart.Kind,
+    current: AssistantGroupedPart.Kind
+  ) -> CGFloat {
+    if case .stepStart = previous { return 0 }
+    if case .stepStart = current { return 0 }
+
+    if previous.isWorkLike && current.isWorkLike {
+      return 4
+    }
+    if previous.isWorkLike || current.isWorkLike {
+      return 10
+    }
+    return 12
   }
 
   private func textView(_ text: String) -> AnyView {
@@ -681,8 +778,10 @@ private func copyToPasteboard(_ text: String) {
   #endif
 }
 
-private struct GroupedPart: Identifiable {
-  enum Kind {
+// MARK: - Part Grouping (Testable)
+
+struct AssistantGroupedPart: Identifiable, Equatable {
+  enum Kind: Equatable {
     case stepStart
     case text(String)
     case reasoning(String, isStreaming: Bool)
@@ -690,68 +789,134 @@ private struct GroupedPart: Identifiable {
     case sourceURL(url: String, title: String?)
     case sourceDocument(title: String, filename: String?, mediaType: String)
     case tool(ChatToolPart)
-    case toolGroup([ChatToolPart])
+    case workGroup([WorkLogItem])
     case data(type: String, id: String?, value: JSONValue)
+
+    var isWorkLike: Bool {
+      switch self {
+      case .tool, .workGroup, .reasoning, .sourceURL, .sourceDocument:
+        return true
+      default:
+        return false
+      }
+    }
   }
 
   var id: String
   var kind: Kind
 }
 
-private func groupedParts(_ parts: [ChatMessagePart], grouping: ToolGrouping?) -> [GroupedPart] {
-  var result: [GroupedPart] = []
-  var fileBuffer: [FileAttachment] = []
-  var fileGroupIndex = 0
-  var toolBuffer: [(idx: Int, tool: ChatToolPart)] = []
+enum AssistantPartGrouper {
+  static func group(
+    _ parts: [ChatMessagePart],
+    grouping: ToolGrouping?,
+    showsReasoning: Bool = true,
+    excludedToolNames: Set<String> = []
+  ) -> [AssistantGroupedPart] {
+    var result: [AssistantGroupedPart] = []
+    var fileBuffer: [FileAttachment] = []
+    var fileGroupIndex = 0
 
-  func flushFiles() {
-    guard fileBuffer.isEmpty == false else { return }
-    result.append(.init(id: "files-\(fileGroupIndex)", kind: .fileGroup(fileBuffer)))
-    fileGroupIndex += 1
-    fileBuffer.removeAll(keepingCapacity: true)
-  }
+    enum BufferedEntry {
+      case tool(idx: Int, tool: ChatToolPart)
+      case reasoning(idx: Int, id: String, text: String, isStreaming: Bool)
 
-  func flushTools() {
-    guard let first = toolBuffer.first else { return }
-    if let grouping, toolBuffer.count >= grouping.minimumCount {
-      result.append(.init(id: "tools-\(first.idx)", kind: .toolGroup(toolBuffer.map(\.tool))))
-    } else {
-      for entry in toolBuffer {
-        result.append(.init(id: "part-\(entry.idx)", kind: .tool(entry.tool)))
+      var partIndex: Int {
+        switch self {
+        case .tool(let idx, _), .reasoning(let idx, _, _, _): return idx
+        }
       }
     }
-    toolBuffer.removeAll(keepingCapacity: true)
-  }
 
-  func bufferTool(idx: Int, tool: ChatToolPart) {
-    if let grouping, let last = toolBuffer.last, grouping.canGroup(last.tool, tool) {
-      toolBuffer.append((idx, tool))
-    } else {
-      flushTools()
-      toolBuffer.append((idx, tool))
+    var workBuffer: [BufferedEntry] = []
+
+    func flushFiles() {
+      guard fileBuffer.isEmpty == false else { return }
+      result.append(.init(id: "files-\(fileGroupIndex)", kind: .fileGroup(fileBuffer)))
+      fileGroupIndex += 1
+      fileBuffer.removeAll(keepingCapacity: true)
     }
-  }
+
+    func emitIndividual(_ entries: [BufferedEntry]) {
+      for entry in entries {
+        switch entry {
+        case .tool(let idx, let tool):
+          result.append(.init(id: "part-\(idx)", kind: .tool(tool)))
+        case .reasoning(let idx, _, let text, let isStreaming):
+          result.append(.init(id: "part-\(idx)", kind: .reasoning(text, isStreaming: isStreaming)))
+        }
+      }
+    }
+
+    func flushWork() {
+      guard let first = workBuffer.first else { return }
+      let toolCount = workBuffer.reduce(0) { count, entry in
+        if case .tool = entry { return count + 1 }
+        return count
+      }
+      if let grouping, toolCount >= grouping.minimumCount {
+        let items: [WorkLogItem] = workBuffer.compactMap { entry in
+          switch entry {
+          case .tool(_, let tool):
+            return .tool(tool)
+          case .reasoning(_, let id, let text, let isStreaming):
+            return showsReasoning ? .reasoning(id: id, text: text, isStreaming: isStreaming) : nil
+          }
+        }
+        result.append(.init(id: "tools-\(first.partIndex)", kind: .workGroup(items)))
+      } else {
+        emitIndividual(workBuffer)
+      }
+      workBuffer.removeAll(keepingCapacity: true)
+    }
+
+    func lastBufferedTool() -> ChatToolPart? {
+      for entry in workBuffer.reversed() {
+        if case .tool(_, let tool) = entry { return tool }
+      }
+      return nil
+    }
 
     for (idx, part) in parts.enumerated() {
       switch part {
-    case .file(let file):
-      flushTools()
-      fileBuffer.append(.init(id: "file-\(idx)", filename: file.filename, mediaType: file.mediaType))
-
-    case .tool(let tool):
-      flushFiles()
-      bufferTool(idx: idx, tool: tool)
-
-    default:
-      flushFiles()
-      flushTools()
-      let id = "part-\(idx)"
-      switch part {
       case .stepStart:
-        result.append(.init(id: id, kind: .stepStart))
-      case .text(let text):
-        result.append(.init(id: id, kind: .text(text.text)))
+        // Step boundaries are transparent to consecutive tool work-logs so multi-step
+        // coding turns fold seamlessly across agent loop iterations.
+        continue
+
+      case .file(let file):
+        flushWork()
+        fileBuffer.append(.init(id: "file-\(idx)", filename: file.filename, mediaType: file.mediaType))
+
+      case .tool(let tool):
+        flushFiles()
+        // Never hide pending/responded approvals or excluded host-rendered tools inside a collapsed group.
+        if ToolWorkPresentation.isAwaitingApproval(tool.state)
+          || ToolWorkPresentation.approvalResponseLabel(tool.state) != nil
+          || excludedToolNames.contains(tool.toolName) {
+          flushWork()
+          result.append(.init(id: "part-\(idx)", kind: .tool(tool)))
+          continue
+        }
+        if let grouping {
+          if let previousTool = lastBufferedTool() {
+            if grouping.canGroup(previousTool, tool) {
+              workBuffer.append(.tool(idx: idx, tool: tool))
+            } else {
+              flushWork()
+              workBuffer.append(.tool(idx: idx, tool: tool))
+            }
+          } else {
+            // Either buffer is empty or only contains leading reasoning when includesReasoning is enabled.
+            workBuffer.append(.tool(idx: idx, tool: tool))
+          }
+        } else {
+          flushWork()
+          result.append(.init(id: "part-\(idx)", kind: .tool(tool)))
+        }
+
       case .reasoning(let reasoning):
+        flushFiles()
         let hasLaterNonReasoning = parts[(idx + 1)...].contains { nextPart in
           switch nextPart {
           case .reasoning, .stepStart, .data, .file:
@@ -761,21 +926,41 @@ private func groupedParts(_ parts: [ChatMessagePart], grouping: ToolGrouping?) -
           }
         }
         let isStreaming = reasoning.state == .streaming && hasLaterNonReasoning == false
-        result.append(.init(id: id, kind: .reasoning(reasoning.text, isStreaming: isStreaming)))
+        if let grouping, grouping.includesReasoning {
+          workBuffer.append(.reasoning(idx: idx, id: reasoning.id, text: reasoning.text, isStreaming: isStreaming))
+        } else {
+          flushWork()
+          result.append(.init(id: "part-\(idx)", kind: .reasoning(reasoning.text, isStreaming: isStreaming)))
+        }
+
+      case .text(let text):
+        // Mid-turn text is always preserved outside work groups.
+        flushFiles()
+        flushWork()
+        guard text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { continue }
+        result.append(.init(id: "part-\(idx)", kind: .text(text.text)))
+
       case .sourceURL(let source):
-        result.append(.init(id: id, kind: .sourceURL(url: source.url, title: source.title)))
+        flushFiles()
+        flushWork()
+        result.append(.init(id: "part-\(idx)", kind: .sourceURL(url: source.url, title: source.title)))
+
       case .sourceDocument(let doc):
-        result.append(.init(id: id, kind: .sourceDocument(title: doc.title, filename: doc.filename, mediaType: doc.mediaType)))
+        flushFiles()
+        flushWork()
+        result.append(.init(id: "part-\(idx)", kind: .sourceDocument(title: doc.title, filename: doc.filename, mediaType: doc.mediaType)))
+
       case .data(let data):
-        result.append(.init(id: id, kind: .data(type: data.type, id: data.id, value: data.data)))
-      case .file, .tool:
-        break
+        flushFiles()
+        flushWork()
+        result.append(.init(id: "part-\(idx)", kind: .data(type: data.type, id: data.id, value: data.data)))
       }
     }
+
+    flushFiles()
+    flushWork()
+    return result
   }
-  flushFiles()
-  flushTools()
-  return result
 }
 
 private func toolApprovalID(_ tool: ChatToolPart) -> String? {
@@ -798,7 +983,7 @@ private func toolIsLoading(_ state: ChatToolPart.State) -> Bool {
   switch state {
   case .inputStreaming, .inputAvailable:
     return true
-  case .approvalRequested, .approvalResponded, .outputDenied, .outputAvailable, .outputError:
+  default:
     return false
   }
 }
