@@ -13,13 +13,11 @@ struct ToolGroupPartView: View {
   let items: [WorkLogItem]
   let toolStatusStrings: [String: ToolStatusStrings]
   let defaultStatusStrings: ToolStatusStrings
-  var icon: Image = Image(systemName: "wrench.and.screwdriver")
   /// Replaces the collapsed header label when provided by the host app.
   var header: ToolGroupHeaderRenderer?
   let toolChildView: (ChatToolPart) -> AnyView
   let reasoningTextView: (String) -> AnyView
 
-  @Environment(\.chatTheme) private var chatTheme
   @Environment(\.assistantMessageToolSummaryProvider) private var summaryProvider
 
   @State private var isExpanded = false
@@ -46,16 +44,9 @@ struct ToolGroupPartView: View {
         header(tools, resolvedStrings)
       }
     } else {
-      switch chatTheme.tool.style {
-      case .compact:
-        compactBody
-      case .card:
-        cardBody
-      }
+      compactBody
     }
   }
-
-  // MARK: - Compact Work-Log Style (Default)
 
   private var compactBody: some View {
     let groupSummary = ToolWorkPresentation.summarizeGroup(
@@ -66,7 +57,7 @@ struct ToolGroupPartView: View {
     )
 
     if groupSummary.isLoading, let liveItem = ToolWorkPresentation.activeLiveItem(in: items) {
-      let liveHeader = resolveLiveHeader(for: liveItem, totalCount: items.count)
+      let liveHeader = resolveLiveHeader(for: liveItem)
       return AnyView(
         WorkLogRow(
           iconName: liveHeader.iconName,
@@ -101,38 +92,9 @@ struct ToolGroupPartView: View {
     )
   }
 
-  // MARK: - Legacy Card Style
-
-  private var cardBody: some View {
-    let groupSummary = ToolWorkPresentation.summarizeGroup(
-      items: items,
-      toolStatusStrings: toolStatusStrings,
-      defaultStatusStrings: defaultStatusStrings,
-      provider: summaryProvider
-    )
-
-    return DisclosureGroup(isExpanded: $isExpanded) {
-      expandedChildren
-        .padding(.top, 10)
-    } label: {
-      HStack(spacing: 10) {
-        icon
-        Text(groupSummary.label)
-          .font(.subheadline.weight(.medium))
-        CountBadge(count: tools.count)
-        Spacer()
-      }
-    }
-    .padding(12)
-    .glassSurface(cornerRadius: 16, interactive: false, tint: groupSummary.hasFailure ? Color.red.opacity(0.10) : nil)
-  }
-
-  // MARK: - Expanded Children
-
   @ViewBuilder
   private var expandedChildren: some View {
-    let rowSpacing: CGFloat = chatTheme.tool.style == .compact ? 2 : 12
-    let listContent = VStack(alignment: .leading, spacing: rowSpacing) {
+    let listContent = VStack(alignment: .leading, spacing: 2) {
       ForEach(items) { item in
         switch item {
         case .tool(let tool):
@@ -146,7 +108,7 @@ struct ToolGroupPartView: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
 
-    if chatTheme.tool.style == .compact && items.count > maxUnscrolledRows {
+    if items.count > maxUnscrolledRows {
       ScrollView(.vertical, showsIndicators: true) {
         listContent
           .padding(.vertical, 2)
@@ -188,12 +150,13 @@ struct ToolGroupPartView: View {
     let prefersMiddleTruncation: Bool
   }
 
-  private func resolveLiveHeader(for item: WorkLogItem, totalCount: Int) -> LiveHeader {
+  private func resolveLiveHeader(for item: WorkLogItem) -> LiveHeader {
     switch item {
     case .tool(let tool):
+      let resolvedStrings = toolStatusStrings[tool.toolName] ?? defaultStatusStrings
       let summary = ToolWorkPresentation.summarize(
         tool: tool,
-        statusStrings: toolStatusStrings[tool.toolName],
+        statusStrings: resolvedStrings,
         provider: summaryProvider
       )
       return LiveHeader(
@@ -246,18 +209,4 @@ private struct FoldedReasoningRow<Content: View>: View {
 private struct VerticalScrollEdgeState: Equatable {
   let top: Bool
   let bottom: Bool
-}
-
-private struct CountBadge: View {
-  let count: Int
-
-  var body: some View {
-    Text("\(count)")
-      .font(.caption2.weight(.semibold))
-      .monospacedDigit()
-      .foregroundStyle(.secondary)
-      .padding(.horizontal, 7)
-      .padding(.vertical, 2)
-      .background(.quaternary, in: Capsule())
-  }
 }

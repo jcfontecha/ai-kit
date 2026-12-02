@@ -36,7 +36,7 @@ public struct AssistantMarkdownStyle: Sendable {
   public var listItemSpacingEm: Double
   public var contentPadding: CGFloat
   public var headingScale: HeadingScale
-  public var showsTableCopyMenu: Bool
+  public var showsTableCopyButton: Bool
   public var showsCodeBlockWrapToggle: Bool
   public var codeBlockDefaultWrapped: Bool
 
@@ -46,7 +46,7 @@ public struct AssistantMarkdownStyle: Sendable {
     listItemSpacingEm: Double = 0.25,
     contentPadding: CGFloat = 0,
     headingScale: HeadingScale = .compact,
-    showsTableCopyMenu: Bool = true,
+    showsTableCopyButton: Bool = true,
     showsCodeBlockWrapToggle: Bool = true,
     codeBlockDefaultWrapped: Bool = false
   ) {
@@ -55,7 +55,7 @@ public struct AssistantMarkdownStyle: Sendable {
     self.listItemSpacingEm = listItemSpacingEm
     self.contentPadding = contentPadding
     self.headingScale = headingScale
-    self.showsTableCopyMenu = showsTableCopyMenu
+    self.showsTableCopyButton = showsTableCopyButton
     self.showsCodeBlockWrapToggle = showsCodeBlockWrapToggle
     self.codeBlockDefaultWrapped = codeBlockDefaultWrapped
   }
@@ -224,7 +224,7 @@ public struct AssistantMarkdown: View {
       .table { configuration in
         MarkdownTableView(
           configuration: configuration,
-          showsCopyMenu: style.showsTableCopyMenu
+          showsCopyButton: style.showsTableCopyButton
         )
         .markdownMargin(top: .em(0.25), bottom: .em(style.paragraphSpacingEm))
       }

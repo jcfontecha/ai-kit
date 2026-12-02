@@ -512,12 +512,12 @@ public struct AssistantMessage: View {
     self.parts = parts
   }
 
-  private var resolvedToolGrouping: ToolGrouping? {
+  private var resolvedToolGrouping: (grouping: ToolGrouping?, isAutomatic: Bool) {
     switch environmentToolGroupingOverride {
     case .inheritTheme:
-      return chatTheme.tool.defaultGrouping
+      return (chatTheme.tool.defaultGrouping, true)
     case .explicit(let grouping):
-      return grouping
+      return (grouping, false)
     }
   }
 
@@ -531,10 +531,13 @@ public struct AssistantMessage: View {
     let resolvedOnToolApprovalResponse = environmentOnToolApprovalResponse
     let resolvedOnCopy = environmentOnCopy
     let resolvedOnRegenerate = environmentOnRegenerate
+    let groupingConfig = resolvedToolGrouping
+    let excludedTools: Set<String> = groupingConfig.isAutomatic ? Set(resolvedToolRenderers.keys) : []
     let grouped = AssistantPartGrouper.group(
       parts,
-      grouping: resolvedToolGrouping,
-      showsReasoning: resolvedShowsReasoning
+      grouping: groupingConfig.grouping,
+      showsReasoning: resolvedShowsReasoning,
+      excludedToolNames: excludedTools
     )
 
     VStack(alignment: .leading, spacing: 0) {
@@ -664,12 +667,11 @@ public struct AssistantMessage: View {
     if case .stepStart = previous { return 0 }
     if case .stepStart = current { return 0 }
 
-    let compact = chatTheme.tool.style == .compact
     if previous.isWorkLike && current.isWorkLike {
-      return compact ? 4 : 12
+      return 4
     }
     if previous.isWorkLike || current.isWorkLike {
-      return compact ? 10 : 14
+      return 10
     }
     return 12
   }
@@ -808,7 +810,8 @@ enum AssistantPartGrouper {
   static func group(
     _ parts: [ChatMessagePart],
     grouping: ToolGrouping?,
-    showsReasoning: Bool = true
+    showsReasoning: Bool = true,
+    excludedToolNames: Set<String> = []
   ) -> [AssistantGroupedPart] {
     var result: [AssistantGroupedPart] = []
     var fileBuffer: [FileAttachment] = []
@@ -887,8 +890,8 @@ enum AssistantPartGrouper {
 
       case .tool(let tool):
         flushFiles()
-        // Never hide a pending approval inside a collapsed group.
-        if ToolWorkPresentation.isAwaitingApproval(tool.state) {
+        // Never hide pending approvals or excluded host-rendered tools inside a collapsed group.
+        if ToolWorkPresentation.isAwaitingApproval(tool.state) || excludedToolNames.contains(tool.toolName) {
           flushWork()
           result.append(.init(id: "part-\(idx)", kind: .tool(tool)))
           continue

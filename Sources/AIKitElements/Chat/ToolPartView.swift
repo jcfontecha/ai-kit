@@ -83,21 +83,10 @@ public struct ToolPartView: View {
   }
 
   public var body: some View {
-    switch chatTheme.tool.style {
-    case .compact:
-      compactBody
-    case .card:
-      cardBody
-    }
-  }
-
-  // MARK: - Compact Work-Log Style (Default)
-
-  private var compactBody: some View {
     let resolvedStatusStrings = statusStrings ?? chatTheme.tool.defaultStatusStrings
     let summary = ToolWorkPresentation.summarize(
       tool: tool,
-      statusStrings: statusStrings,
+      statusStrings: resolvedStatusStrings,
       provider: summaryProvider
     )
     let isLoading = ToolWorkPresentation.isLoading(tool.state)
@@ -107,9 +96,10 @@ public struct ToolPartView: View {
     let canToggle = collapsible && hasDetails
     let showDetails = collapsible ? resolvedIsOpen : true
 
-    return VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: 6) {
       WorkLogRow(
         iconName: summary.iconName,
+        customIcon: isError ? nil : icon,
         action: summary.action,
         detail: summary.detail,
         usesMonospaceDetail: summary.usesMonospaceDetail,
@@ -120,7 +110,7 @@ public struct ToolPartView: View {
         isExpanded: showDetails,
         onToggle: { setOpen(!resolvedIsOpen) }
       ) {
-        compactDetailContent(resolvedStatusStrings: resolvedStatusStrings, suppressApprovalBanner: awaitingApproval)
+        detailContent(resolvedStatusStrings: resolvedStatusStrings, suppressApprovalBanner: awaitingApproval)
       }
 
       if awaitingApproval {
@@ -136,7 +126,7 @@ public struct ToolPartView: View {
   }
 
   @ViewBuilder
-  private func compactDetailContent(
+  private func detailContent(
     resolvedStatusStrings: ToolStatusStrings,
     suppressApprovalBanner: Bool
   ) -> some View {
@@ -153,58 +143,7 @@ public struct ToolPartView: View {
     }
   }
 
-  // MARK: - Legacy Card Style
-
-  private var cardBody: some View {
-    let resolvedStatusStrings = statusStrings ?? chatTheme.tool.defaultStatusStrings
-    let (_, statusLabel, tint) = toolStatus(tool.state, statusStrings: resolvedStatusStrings)
-
-    return Group {
-      if collapsible {
-        DisclosureGroup(isExpanded: isExpandedBinding) {
-          cardContent(resolvedStatusStrings: resolvedStatusStrings)
-        } label: {
-          cardHeader(statusLabel: statusLabel)
-        }
-      } else {
-        VStack(alignment: .leading, spacing: 0) {
-          cardHeader(statusLabel: statusLabel)
-          cardContent(resolvedStatusStrings: resolvedStatusStrings)
-        }
-      }
-    }
-    .padding(12)
-    .glassSurface(cornerRadius: 16, interactive: false, tint: tint)
-  }
-
-  @ViewBuilder
-  private func cardHeader(statusLabel: String) -> some View {
-    HStack(spacing: 10) {
-      (icon ?? Image(systemName: "wrench.and.screwdriver"))
-      Text(statusLabel)
-        .font(.subheadline.weight(.medium))
-      Spacer()
-    }
-  }
-
-  @ViewBuilder
-  private func cardContent(resolvedStatusStrings: ToolStatusStrings) -> some View {
-    if let contentRenderer {
-      contentRenderer(.init(tool: tool, sendApproval: sendApproval, statusStrings: resolvedStatusStrings))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 10)
-    } else {
-      ToolPartDefaultContent(tool: tool, sendApproval: sendApproval)
-    }
-  }
-
   private var resolvedIsOpen: Bool { open?.wrappedValue ?? isOpenState }
-  private var isExpandedBinding: Binding<Bool> {
-    Binding(
-      get: { resolvedIsOpen },
-      set: { setOpen($0) }
-    )
-  }
 
   private func setOpen(_ open: Bool) {
     self.open?.wrappedValue = open
@@ -257,25 +196,5 @@ struct ToolPartDefaultContent: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.top, topPadding)
-  }
-}
-
-private func toolStatus(
-  _ state: ChatToolPart.State,
-  statusStrings: ToolStatusStrings
-) -> (isLoading: Bool, label: String, tint: Color?) {
-  switch state {
-  case .inputStreaming, .inputAvailable:
-    return (true, statusStrings.loading, nil)
-  case .approvalRequested:
-    return (false, "Awaiting approval", nil)
-  case .approvalResponded(_, let approved, _):
-    return (false, approved ? "Approved" : "Rejected", approved ? nil : Color.red.opacity(0.10))
-  case .outputDenied:
-    return (false, statusStrings.error, Color.red.opacity(0.10))
-  case .outputAvailable:
-    return (false, statusStrings.success, nil)
-  case .outputError:
-    return (false, statusStrings.error, Color.red.opacity(0.10))
   }
 }

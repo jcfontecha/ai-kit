@@ -41,27 +41,55 @@ final class CodeSyntaxHighlighterTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(diffAttr.runs.count, 3)
   }
 
-  func testMarkdownTableSerializerExportsRFC4180CSV() {
-    let markdown = """
-    | Strategy | Cost | Notes |
-    | --- | --- | --- |
-    | LRU | O(1) | Fast, bounded |
-    | "TTL" | O(1) | Time-based |
+  func testDiffClassifierHandlesConcatenatedUnifiedDiffsAndMixedLineEndings() {
+    let lines = [
+      "--- a/Counter.swift",
+      "+++ b/Counter.swift",
+      "@@ -1,2 +1,2 @@",
+      "---counter",
+      "+++counter",
+      " return counter",
+      "--- a/Other.swift",
+      "+++ b/Other.swift",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+    ]
+
+    for separator in ["\n", "\r\n", "\r"] {
+      let diff = lines.joined(separator: separator)
+      let classified = DefaultCodeSyntaxHighlighter.classifyDiffLines(diff)
+      XCTAssertEqual(classified.count, 11)
+      XCTAssertEqual(classified[0].kind, .header)
+      XCTAssertEqual(classified[1].kind, .header)
+      XCTAssertEqual(classified[2].kind, .hunk)
+      XCTAssertEqual(classified[3].line, "---counter")
+      XCTAssertEqual(classified[3].kind, .removed)
+      XCTAssertEqual(classified[4].line, "+++counter")
+      XCTAssertEqual(classified[4].kind, .added)
+      XCTAssertEqual(classified[5].kind, .context)
+      XCTAssertEqual(classified[6].kind, .header)
+      XCTAssertEqual(classified[7].kind, .header)
+      XCTAssertEqual(classified[8].kind, .hunk)
+      XCTAssertEqual(classified[9].kind, .removed)
+      XCTAssertEqual(classified[10].kind, .added)
+    }
+
+    let mixed = "--- a/A.swift\r\n+++ b/A.swift\r@@ -1 +1 @@\n-old\r\n+new"
+    let highlighted = DefaultCodeSyntaxHighlighter().highlightedAttributedString(mixed, language: "diff")
+    XCTAssertEqual(String(highlighted.characters), mixed)
+  }
+
+  func testDiffClassifierRejectsNegativeHunkCountsWithoutCrashing() {
+    let malformed = """
+    @@ -1,\(Int.min) +1,1 @@
+    -old
+    +new
     """
-
-    let rows = MarkdownTableSerializer.parseRows(fromMarkdown: markdown)
-    XCTAssertEqual(rows.count, 3)
-    XCTAssertEqual(rows[0], ["Strategy", "Cost", "Notes"])
-    XCTAssertEqual(rows[1], ["LRU", "O(1)", "Fast, bounded"])
-
-    let csv = MarkdownTableSerializer.csv(fromMarkdown: markdown)
-    XCTAssertEqual(
-      csv,
-      """
-      Strategy,Cost,Notes
-      LRU,O(1),"Fast, bounded"
-      "\"\"TTL\"\"",O(1),Time-based
-      """
-    )
+    let classified = DefaultCodeSyntaxHighlighter.classifyDiffLines(malformed)
+    XCTAssertEqual(classified.count, 3)
+    XCTAssertEqual(classified[0].kind, .context)
+    XCTAssertEqual(classified[1].kind, .removed)
+    XCTAssertEqual(classified[2].kind, .added)
   }
 }

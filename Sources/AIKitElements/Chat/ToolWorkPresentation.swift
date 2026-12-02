@@ -318,34 +318,37 @@ public enum ToolWorkPresentation {
       )
     }
 
-    // Homogeneous group with custom host status strings (e.g. "Found exercises" × 8)
+    // Homogeneous group with custom host status strings (per-tool or theme default)
     let uniqueNames = Set(tools.map(\.toolName))
-    if uniqueNames.count == 1, let onlyName = uniqueNames.first,
-       let customStrings = toolStatusStrings[onlyName], customStrings != .standard {
-      let base: String
-      if anyLoading {
-        base = customStrings.loading
-      } else if anyFailure {
-        base = customStrings.error
-      } else {
-        base = customStrings.success
+    if uniqueNames.count == 1, let onlyName = uniqueNames.first {
+      let resolvedStrings = toolStatusStrings[onlyName] ?? defaultStatusStrings
+      if resolvedStrings != .standard {
+        let base: String
+        if anyLoading {
+          base = resolvedStrings.loading
+        } else if anyFailure {
+          base = resolvedStrings.error
+        } else {
+          base = resolvedStrings.success
+        }
+        let summary = summarize(tool: tools[0], statusStrings: resolvedStrings, provider: provider)
+        return WorkGroupSummary(
+          label: "\(base) · \(tools.count)",
+          iconName: anyFailure ? "exclamationmark.circle" : summary.iconName,
+          isLoading: anyLoading,
+          hasFailure: anyFailure,
+          toolCount: tools.count,
+          reasoningCount: reasoningCount
+        )
       }
-      let summary = summarize(tool: tools[0], statusStrings: customStrings, provider: provider)
-      return WorkGroupSummary(
-        label: "\(base) · \(tools.count)",
-        iconName: anyFailure ? "exclamationmark.circle" : summary.iconName,
-        isLoading: anyLoading,
-        hasFailure: anyFailure,
-        toolCount: tools.count,
-        reasoningCount: reasoningCount
-      )
     }
 
     // Group tools by semantic category while preserving first-seen order
     var countsByCategory: [ToolWorkCategory: Int] = [:]
     var firstSeenIndex: [ToolWorkCategory: Int] = [:]
     for (idx, tool) in tools.enumerated() {
-      let summary = summarize(tool: tool, statusStrings: toolStatusStrings[tool.toolName], provider: provider)
+      let resolvedStrings = toolStatusStrings[tool.toolName] ?? defaultStatusStrings
+      let summary = summarize(tool: tool, statusStrings: resolvedStrings, provider: provider)
       countsByCategory[summary.category, default: 0] += 1
       if firstSeenIndex[summary.category] == nil {
         firstSeenIndex[summary.category] = idx
@@ -444,21 +447,31 @@ public enum ToolWorkPresentation {
     }
   }
 
-  /// Formats an expanded tool's input payload cleanly (preferring raw command/diff text when available).
+  /// Formats an expanded tool's complete input payload.
+  ///
+  /// Only single-field payloads are unwrapped (without trimming their contents); multi-field
+  /// objects serialize in full so sibling keys like `file_path` or `cwd` are never hidden.
   public static func formattedInputPayload(_ tool: ChatToolPart) -> (title: String, text: String, language: String)? {
     guard let value = tool.input ?? tool.rawInput else { return nil }
-    if case let .object(dict) = value {
-      if let cmd = firstString(in: dict, keys: ["command", "cmd", "CommandLine"]), cmd.isEmpty == false {
-        return ("Command", cmd, "bash")
-      }
-      if let diff = firstString(in: dict, keys: ["patch", "diff"]), diff.isEmpty == false {
-        return ("Patch", diff, "diff")
+    if case let .object(dict) = value, dict.count == 1, let (key, fieldValue) = dict.first,
+       case let .string(raw) = fieldValue, raw.isEmpty == false {
+      switch key {
+      case "command", "cmd", "CommandLine":
+        return ("Command", raw, "bash")
+      case "patch", "diff":
+        return ("Patch", raw, "diff")
+      default:
+        break
       }
     }
     return ("Parameters", prettyJSON(value), "json")
   }
 
-  /// Formats an expanded tool's output or error payload cleanly.
+  /// Formats an expanded tool's complete output or error payload.
+  ///
+  /// Only raw string outputs or single-field string wrapper objects are unwrapped (without
+  /// trimming their contents); multi-field objects serialize in full so `stderr`, `exitCode`,
+  /// and sibling metadata remain inspectable.
   public static func formattedOutputPayload(_ tool: ChatToolPart) -> (title: String, text: String, language: String, isError: Bool)? {
     switch tool.state {
     case .outputAvailable:
@@ -467,12 +480,11 @@ public enum ToolWorkPresentation {
         let lang = looksLikeDiff(str) ? "diff" : "text"
         return ("Output", str, lang, false)
       }
-      if case let .object(dict) = output {
-        if let stdout = firstString(in: dict, keys: ["stdout", "output", "result", "content"]), stdout.isEmpty == false,
-           dict.count <= 3 {
-          let lang = looksLikeDiff(stdout) ? "diff" : "text"
-          return ("Output", stdout, lang, false)
-        }
+      if case let .object(dict) = output, dict.count == 1, let (key, fieldValue) = dict.first,
+         case let .string(stdout) = fieldValue,
+         ["stdout", "output", "result", "content"].contains(key) {
+        let lang = looksLikeDiff(stdout) ? "diff" : "text"
+        return ("Output", stdout, lang, false)
       }
       return ("Result", prettyJSON(output), "json", false)
     case .outputError(let errorText):
@@ -602,7 +614,7 @@ public enum ToolWorkPresentation {
 
   static func prettyJSON(_ value: JSONValue) -> String {
     let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     if let data = try? encoder.encode(value), let string = String(data: data, encoding: .utf8) {
       return string
     }

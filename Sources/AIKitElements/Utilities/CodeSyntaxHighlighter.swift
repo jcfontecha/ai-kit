@@ -3,83 +3,13 @@ import SwiftUI
 import MarkdownUI
 import os
 
-/// Semantic syntax-highlighting palette adapted for light and dark appearances.
-public struct CodeSyntaxPalette: Sendable {
-  public var plain: Color
-  public var keyword: Color
-  public var string: Color
-  public var comment: Color
-  public var number: Color
-  public var type: Color
-  public var property: Color
-  public var preprocessor: Color
-  public var diffAdded: Color
-  public var diffRemoved: Color
-  public var diffHunk: Color
-
-  public init(
-    plain: Color,
-    keyword: Color,
-    string: Color,
-    comment: Color,
-    number: Color,
-    type: Color,
-    property: Color,
-    preprocessor: Color,
-    diffAdded: Color,
-    diffRemoved: Color,
-    diffHunk: Color
-  ) {
-    self.plain = plain
-    self.keyword = keyword
-    self.string = string
-    self.comment = comment
-    self.number = number
-    self.type = type
-    self.property = property
-    self.preprocessor = preprocessor
-    self.diffAdded = diffAdded
-    self.diffRemoved = diffRemoved
-    self.diffHunk = diffHunk
-  }
-
-  public static let standard = CodeSyntaxPalette(
-    plain: .dynamic(
-      light: Color(red: 0.13, green: 0.15, blue: 0.18),
-      dark: Color(red: 0.89, green: 0.91, blue: 0.94)
-    ),
-    keyword: .dynamic(
-      light: Color(red: 0.67, green: 0.09, blue: 0.56),
-      dark: Color(red: 0.99, green: 0.48, blue: 0.70)
-    ),
-    string: .dynamic(
-      light: Color(red: 0.75, green: 0.16, blue: 0.11),
-      dark: Color(red: 0.99, green: 0.56, blue: 0.45)
-    ),
-    comment: .dynamic(
-      light: Color(red: 0.42, green: 0.47, blue: 0.53),
-      dark: Color(red: 0.53, green: 0.58, blue: 0.65)
-    ),
-    number: .dynamic(
-      light: Color(red: 0.11, green: 0.35, blue: 0.78),
-      dark: Color(red: 0.78, green: 0.72, blue: 0.98)
-    ),
-    type: .dynamic(
-      light: Color(red: 0.09, green: 0.44, blue: 0.58),
-      dark: Color(red: 0.47, green: 0.83, blue: 0.94)
-    ),
-    property: .dynamic(
-      light: Color(red: 0.22, green: 0.46, blue: 0.25),
-      dark: Color(red: 0.56, green: 0.85, blue: 0.66)
-    ),
-    preprocessor: .dynamic(
-      light: Color(red: 0.54, green: 0.32, blue: 0.08),
-      dark: Color(red: 0.96, green: 0.69, blue: 0.42)
-    ),
-    diffAdded: .aikitDiffAddedForeground,
-    diffRemoved: .aikitDiffRemovedForeground,
-    diffHunk: .aikitDiffHunkForeground
-  )
+/// Classification for a line inside a unified diff block.
+public enum DiffLineKind: Equatable, Sendable {
+  case header
+  case hunk
+  case added
+  case removed
+  case context
 }
 
 /// Fast, zero-dependency syntax highlighter used by `AssistantMarkdown` and `CodeBlock`.
@@ -87,11 +17,7 @@ public struct CodeSyntaxPalette: Sendable {
 /// Covers Swift, TypeScript/JavaScript, Python, JSON, Shell/Bash, Rust, Go, SQL, YAML,
 /// HTML/XML, CSS, Markdown, and unified diffs, with a thread-safe LRU cache.
 public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
-  public var palette: CodeSyntaxPalette
-
-  public init(palette: CodeSyntaxPalette = .standard) {
-    self.palette = palette
-  }
+  public init() {}
 
   public func highlightCode(_ content: String, language: String?) -> Text {
     Text(highlightedAttributedString(content, language: language))
@@ -104,9 +30,119 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
       return cached
     }
 
-    let result = Self.tokenize(content, language: normalized, palette: palette)
+    let result = Self.tokenize(content, language: normalized, palette: .standard)
     Self.cache.insert(result, forKey: key)
     return result
+  }
+
+  /// Splits unified diff text across LF, CRLF, or CR line endings and classifies each line
+  /// using hunk line counts so added `++counter` (`+++counter`) and removed `--counter`
+  /// (`---counter`) lines inside hunks are never mistaken for file headers, while concatenated
+  /// `diff -u` file headers after a hunk finishes still classify as `.header`.
+  public static func classifyDiffLines(_ content: String) -> [(line: String, kind: DiffLineKind)] {
+    classifyDiffLineRanges(content).map { (String(content[$0.range]), $0.kind) }
+  }
+
+  private static func classifyDiffLineRanges(_ content: String) -> [(range: Range<String.Index>, kind: DiffLineKind)] {
+    let ranges = lineRanges(in: content)
+    var oldRemaining = 0
+    var newRemaining = 0
+    var inHunk = false
+    var result: [(range: Range<String.Index>, kind: DiffLineKind)] = []
+    result.reserveCapacity(ranges.count)
+
+    for range in ranges {
+      let line = content[range]
+
+      if line.hasPrefix("diff --git ") || line.hasPrefix("diff ") {
+        inHunk = false
+        oldRemaining = 0
+        newRemaining = 0
+        result.append((range, .header))
+        continue
+      }
+
+      if let counts = parseHunkCounts(line) {
+        inHunk = true
+        oldRemaining = counts.old
+        newRemaining = counts.new
+        result.append((range, .hunk))
+        continue
+      }
+
+      if inHunk {
+        let kind: DiffLineKind
+        if line.hasPrefix("+") {
+          kind = .added
+          newRemaining = max(0, newRemaining - 1)
+        } else if line.hasPrefix("-") {
+          kind = .removed
+          oldRemaining = max(0, oldRemaining - 1)
+        } else if line.hasPrefix("\\") {
+          kind = .context
+        } else {
+          kind = .context
+          oldRemaining = max(0, oldRemaining - 1)
+          newRemaining = max(0, newRemaining - 1)
+        }
+        result.append((range, kind))
+        if oldRemaining == 0 && newRemaining == 0 {
+          inHunk = false
+        }
+      } else {
+        if line.hasPrefix("+++ ")
+          || line.hasPrefix("--- ")
+          || line == "+++"
+          || line == "---"
+          || line.hasPrefix("index ")
+          || line.hasPrefix("new file mode ")
+          || line.hasPrefix("deleted file mode ")
+          || line.hasPrefix("rename from ")
+          || line.hasPrefix("rename to ") {
+          result.append((range, .header))
+        } else if line.hasPrefix("+") {
+          result.append((range, .added))
+        } else if line.hasPrefix("-") {
+          result.append((range, .removed))
+        } else {
+          result.append((range, .context))
+        }
+      }
+    }
+
+    return result
+  }
+
+  /// Parses `@@ -oldStart[,oldCount] +newStart[,newCount] @@` hunk headers.
+  /// Per unified diff syntax, an omitted count defaults to 1.
+  private static func parseHunkCounts(_ line: Substring) -> (old: Int, new: Int)? {
+    guard line.hasPrefix("@@") else { return nil }
+    let afterPrefix = line.dropFirst(2)
+    guard let closeRange = afterPrefix.range(of: "@@") else { return nil }
+    let headerBody = afterPrefix[..<closeRange.lowerBound]
+    let tokens = headerBody.split(whereSeparator: { $0 == " " || $0 == "\t" })
+    guard tokens.count >= 2,
+          tokens[0].hasPrefix("-"),
+          tokens[1].hasPrefix("+") else {
+      return nil
+    }
+    func parseCount(_ token: Substring) -> Int? {
+      let spec = token.dropFirst()
+      if let comma = spec.firstIndex(of: ",") {
+        guard let start = Int(spec[..<comma]), start >= 0,
+              let count = Int(spec[spec.index(after: comma)...]), count >= 0 else {
+          return nil
+        }
+        return count
+      }
+      guard let start = Int(spec), start >= 0 else { return nil }
+      return 1
+    }
+    guard let oldCount = parseCount(tokens[0]),
+          let newCount = parseCount(tokens[1]) else {
+      return nil
+    }
+    return (oldCount, newCount)
   }
 
   /// Normalizes a fenced code block language token (e.g. `"swift title=App.swift"` → `"swift"`).
@@ -191,6 +227,60 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
     }
   }
 
+  // MARK: - Palette
+
+  struct Palette: Sendable {
+    let plain: Color
+    let keyword: Color
+    let string: Color
+    let comment: Color
+    let number: Color
+    let type: Color
+    let property: Color
+    let preprocessor: Color
+    let diffAdded: Color
+    let diffRemoved: Color
+    let diffHunk: Color
+
+    static let standard = Palette(
+      plain: .dynamic(
+        light: Color(red: 0.13, green: 0.15, blue: 0.18),
+        dark: Color(red: 0.89, green: 0.91, blue: 0.94)
+      ),
+      keyword: .dynamic(
+        light: Color(red: 0.67, green: 0.09, blue: 0.56),
+        dark: Color(red: 0.99, green: 0.48, blue: 0.70)
+      ),
+      string: .dynamic(
+        light: Color(red: 0.75, green: 0.16, blue: 0.11),
+        dark: Color(red: 0.99, green: 0.56, blue: 0.45)
+      ),
+      comment: .dynamic(
+        light: Color(red: 0.42, green: 0.47, blue: 0.53),
+        dark: Color(red: 0.53, green: 0.58, blue: 0.65)
+      ),
+      number: .dynamic(
+        light: Color(red: 0.11, green: 0.35, blue: 0.78),
+        dark: Color(red: 0.78, green: 0.72, blue: 0.98)
+      ),
+      type: .dynamic(
+        light: Color(red: 0.09, green: 0.44, blue: 0.58),
+        dark: Color(red: 0.47, green: 0.83, blue: 0.94)
+      ),
+      property: .dynamic(
+        light: Color(red: 0.22, green: 0.46, blue: 0.25),
+        dark: Color(red: 0.56, green: 0.85, blue: 0.66)
+      ),
+      preprocessor: .dynamic(
+        light: Color(red: 0.54, green: 0.32, blue: 0.08),
+        dark: Color(red: 0.96, green: 0.69, blue: 0.42)
+      ),
+      diffAdded: .aikitDiffAddedForeground,
+      diffRemoved: .aikitDiffRemovedForeground,
+      diffHunk: .aikitDiffHunkForeground
+    )
+  }
+
   // MARK: - Tokenization
 
   private enum LanguageFamily {
@@ -241,7 +331,7 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
     }
   }
 
-  private static func tokenize(_ content: String, language: String, palette: CodeSyntaxPalette) -> AttributedString {
+  private static func tokenize(_ content: String, language: String, palette: Palette) -> AttributedString {
     var output = AttributedString(content)
     output.foregroundColor = palette.plain
 
@@ -249,7 +339,6 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
     if case .plain = fam {
       return output
     }
-    // Skip expensive highlighting on extremely large payloads to keep frames smooth.
     guard content.utf8.count <= 64_000 else {
       return output
     }
@@ -320,6 +409,26 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
     return output
   }
 
+  private static func lineRanges(in content: String) -> [Range<String.Index>] {
+    var ranges: [Range<String.Index>] = []
+    var start = content.startIndex
+    var i = start
+    let end = content.endIndex
+
+    while i < end {
+      let ch = content[i]
+      if ch == "\r\n" || ch == "\n" || ch == "\r" {
+        ranges.append(start..<i)
+        i = content.index(after: i)
+        start = i
+      } else {
+        i = content.index(after: i)
+      }
+    }
+    ranges.append(start..<end)
+    return ranges
+  }
+
   private static func applyColor(_ color: Color, to range: Range<String.Index>, in output: inout AttributedString) {
     guard let lower = AttributedString.Index(range.lowerBound, within: output),
           let upper = AttributedString.Index(range.upperBound, within: output),
@@ -329,32 +438,21 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
     output[lower..<upper].foregroundColor = color
   }
 
-  private static func highlightDiff(_ output: inout AttributedString, source: String, palette: CodeSyntaxPalette) {
-    var lineStart = source.startIndex
-    while lineStart < source.endIndex {
-      let lineEnd = source[lineStart...].firstIndex(of: "\n") ?? source.endIndex
-      let line = source[lineStart..<lineEnd]
-      let range = lineStart..<lineEnd
-
-      if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ") {
-        applyColor(palette.comment, to: range, in: &output)
-      } else if line.hasPrefix("@@") {
-        applyColor(palette.diffHunk, to: range, in: &output)
-      } else if line.hasPrefix("+") {
-        applyColor(palette.diffAdded, to: range, in: &output)
-      } else if line.hasPrefix("-") {
-        applyColor(palette.diffRemoved, to: range, in: &output)
+  private static func highlightDiff(_ output: inout AttributedString, source: String, palette: Palette) {
+    for entry in classifyDiffLineRanges(source) {
+      let color: Color
+      switch entry.kind {
+      case .header: color = palette.comment
+      case .hunk: color = palette.diffHunk
+      case .added: color = palette.diffAdded
+      case .removed: color = palette.diffRemoved
+      case .context: continue
       }
-
-      if lineEnd < source.endIndex {
-        lineStart = source.index(after: lineEnd)
-      } else {
-        break
-      }
+      applyColor(color, to: entry.range, in: &output)
     }
   }
 
-  private static func highlightJSON(_ output: inout AttributedString, source: String, palette: CodeSyntaxPalette) {
+  private static func highlightJSON(_ output: inout AttributedString, source: String, palette: Palette) {
     var i = source.startIndex
     let end = source.endIndex
 
@@ -363,7 +461,6 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
       if ch == "\"" {
         let start = i
         i = scanQuotedString(source, from: i, quote: "\"")
-        // Peek ahead past whitespace for `:` to distinguish keys from string values.
         var look = i
         while look < end, source[look] == " " || source[look] == "\t" {
           look = source.index(after: look)
@@ -393,10 +490,10 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
     }
   }
 
-  private static func highlightYAML(_ output: inout AttributedString, source: String, palette: CodeSyntaxPalette) {
+  private static func highlightYAML(_ output: inout AttributedString, source: String, palette: Palette) {
     var lineStart = source.startIndex
     while lineStart < source.endIndex {
-      let lineEnd = source[lineStart...].firstIndex(of: "\n") ?? source.endIndex
+      let lineEnd = source[lineStart...].firstIndex(where: \.isNewline) ?? source.endIndex
       let line = source[lineStart..<lineEnd]
       let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
 
@@ -425,7 +522,7 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
     _ output: inout AttributedString,
     source: String,
     range: Range<String.Index>,
-    palette: CodeSyntaxPalette
+    palette: Palette
   ) {
     let slice = source[range]
     let trimmed = slice.drop(while: { $0 == " " || $0 == "\t" })
@@ -444,7 +541,7 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
     }
   }
 
-  private static func highlightHTML(_ output: inout AttributedString, source: String, palette: CodeSyntaxPalette) {
+  private static func highlightHTML(_ output: inout AttributedString, source: String, palette: Palette) {
     var i = source.startIndex
     let end = source.endIndex
 
@@ -494,10 +591,10 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
     }
   }
 
-  private static func highlightMarkdown(_ output: inout AttributedString, source: String, palette: CodeSyntaxPalette) {
+  private static func highlightMarkdown(_ output: inout AttributedString, source: String, palette: Palette) {
     var lineStart = source.startIndex
     while lineStart < source.endIndex {
-      let lineEnd = source[lineStart...].firstIndex(of: "\n") ?? source.endIndex
+      let lineEnd = source[lineStart...].firstIndex(where: \.isNewline) ?? source.endIndex
       let line = source[lineStart..<lineEnd]
       if line.hasPrefix("#") {
         applyColor(palette.keyword, to: lineStart..<lineEnd, in: &output)
@@ -523,7 +620,7 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
     slashComments: Bool,
     dashComments: Bool,
     attributes: Bool,
-    palette: CodeSyntaxPalette
+    palette: Palette
   ) {
     var i = source.startIndex
     let end = source.endIndex
@@ -531,10 +628,9 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
     while i < end {
       let ch = source[i]
 
-      // Line comments
       if slashComments, ch == "/", let next = nextIndex(source, after: i), source[next] == "/" {
         let start = i
-        i = source[i...].firstIndex(of: "\n") ?? end
+        i = source[i...].firstIndex(where: \.isNewline) ?? end
         applyColor(palette.comment, to: start..<i, in: &output)
         continue
       }
@@ -551,18 +647,17 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
       }
       if hashComments, ch == "#" {
         let start = i
-        i = source[i...].firstIndex(of: "\n") ?? end
+        i = source[i...].firstIndex(where: \.isNewline) ?? end
         applyColor(palette.comment, to: start..<i, in: &output)
         continue
       }
       if dashComments, ch == "-", let next = nextIndex(source, after: i), source[next] == "-" {
         let start = i
-        i = source[i...].firstIndex(of: "\n") ?? end
+        i = source[i...].firstIndex(where: \.isNewline) ?? end
         applyColor(palette.comment, to: start..<i, in: &output)
         continue
       }
 
-      // Strings
       if ch == "\"" || ch == "'" || ch == "`" {
         let start = i
         i = scanQuotedString(source, from: i, quote: ch)
@@ -570,7 +665,6 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
         continue
       }
 
-      // Attributes / directives (`@MainActor`, `#if`, `@State`)
       if attributes, ch == "@" || ch == "#" {
         let start = i
         let next = source.index(after: i)
@@ -581,7 +675,6 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
         }
       }
 
-      // Numbers
       if ch.isNumber {
         let start = i
         i = scanNumber(source, from: i)
@@ -589,7 +682,6 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
         continue
       }
 
-      // Identifiers, keywords, types
       if ch.isLetter || ch == "_" || ch == "$" {
         let start = i
         i = scanIdentifier(source, from: i)
@@ -617,7 +709,6 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
 
   private static func scanQuotedString(_ s: String, from start: String.Index, quote: Character) -> String.Index {
     let end = s.endIndex
-    // Handle triple-quoted strings (Swift / Python)
     if quote == "\"", s[start...].hasPrefix("\"\"\"") {
       let bodyStart = s.index(start, offsetBy: 3, limitedBy: end) ?? end
       if bodyStart < end, let close = s[bodyStart...].range(of: "\"\"\"") {
@@ -637,7 +728,7 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
       if c == quote {
         return s.index(after: i)
       }
-      if c == "\n", quote != "`" {
+      if c.isNewline, quote != "`" {
         return i
       }
       i = s.index(after: i)
@@ -784,30 +875,4 @@ public struct DefaultCodeSyntaxHighlighter: CodeSyntaxHighlighter, Sendable {
   }
 
   private static let cache = HighlightCache()
-}
-
-// MARK: - Environment Hook
-
-private struct AssistantMessageCodeSyntaxHighlighterStore: @unchecked Sendable {
-  var value: any CodeSyntaxHighlighter
-}
-
-private struct AssistantMessageCodeSyntaxHighlighterKey: EnvironmentKey {
-  static let defaultValue = AssistantMessageCodeSyntaxHighlighterStore(
-    value: DefaultCodeSyntaxHighlighter()
-  )
-}
-
-public extension EnvironmentValues {
-  var assistantMessageCodeSyntaxHighlighter: any CodeSyntaxHighlighter {
-    get { self[AssistantMessageCodeSyntaxHighlighterKey.self].value }
-    set { self[AssistantMessageCodeSyntaxHighlighterKey.self] = .init(value: newValue) }
-  }
-}
-
-public extension View {
-  /// Overrides the syntax highlighter used for Markdown fenced code blocks in assistant messages.
-  func assistantMessageCodeSyntaxHighlighter(_ highlighter: any CodeSyntaxHighlighter) -> some View {
-    environment(\.assistantMessageCodeSyntaxHighlighter, highlighter)
-  }
 }

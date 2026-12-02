@@ -23,25 +23,14 @@ public struct ChatTheme: Sendable {
   }
 
   public struct Tool: Sendable {
-    /// Visual density for built-in tool call and work-log group rows.
-    public enum Style: Sendable, Equatable {
-      /// Borderless, single-line T3 Code–style work-log rows with indented detail drawers.
-      case compact
-      /// Legacy glass-surface cards with 12pt padding and 16pt corner radius.
-      case card
-    }
-
     public var defaultStatusStrings: ToolStatusStrings
-    public var style: Style
     public var defaultGrouping: ToolGrouping?
 
     public init(
       defaultStatusStrings: ToolStatusStrings = .standard,
-      style: Style = .compact,
       defaultGrouping: ToolGrouping? = .workLog
     ) {
       self.defaultStatusStrings = defaultStatusStrings
-      self.style = style
       self.defaultGrouping = defaultGrouping
     }
   }
@@ -143,7 +132,7 @@ public struct ChatTheme: Sendable {
 
   public static let standard = ChatTheme()
 
-  /// Preset tuned for coding-assistant workflows: compact borderless work-log rows,
+  /// Preset tuned for coding-assistant workflows: compact work-log rows,
   /// heterogeneous tool + reasoning grouping, compact headings, framed code blocks,
   /// and diagnostics-style tables.
   public static let codingAssistant = ChatTheme(
@@ -154,7 +143,6 @@ public struct ChatTheme: Sendable {
     ),
     tool: .init(
       defaultStatusStrings: .standard,
-      style: .compact,
       defaultGrouping: .workLog
     ),
     markdown: .init(style: .init())

@@ -7,84 +7,11 @@ import UIKit
 import AppKit
 #endif
 
-/// Serializes Markdown table markup into CSV or clean plain text for table copy actions.
-public enum MarkdownTableSerializer {
-  /// Parses a GitHub-Flavored Markdown pipe table into rows of trimmed cell strings.
-  public static func parseRows(fromMarkdown markdown: String) -> [[String]] {
-    let rawLines = markdown
-      .split(whereSeparator: \.isNewline)
-      .map { $0.trimmingCharacters(in: .whitespaces) }
-      .filter { $0.isEmpty == false }
-
-    var rows: [[String]] = []
-    for line in rawLines {
-      let cells = splitPipeRow(line)
-      guard cells.isEmpty == false else { continue }
-      if isSeparatorRow(cells) { continue }
-      rows.append(cells)
-    }
-    return rows
-  }
-
-  /// Converts a GFM Markdown table into RFC-4180 CSV text.
-  public static func csv(fromMarkdown markdown: String) -> String {
-    let rows = parseRows(fromMarkdown: markdown)
-    return rows.map { row in
-      row.map(escapeCSVField).joined(separator: ",")
-    }.joined(separator: "\n")
-  }
-
-  private static func splitPipeRow(_ line: String) -> [String] {
-    var s = line
-    if s.hasPrefix("|") { s.removeFirst() }
-    if s.hasSuffix("|"), s.hasSuffix("\\|") == false { s.removeLast() }
-
-    var cells: [String] = []
-    var current = ""
-    var escaped = false
-
-    for ch in s {
-      if escaped {
-        current.append(ch)
-        escaped = false
-        continue
-      }
-      if ch == "\\" {
-        escaped = true
-        continue
-      }
-      if ch == "|" {
-        cells.append(current.trimmingCharacters(in: .whitespaces))
-        current = ""
-        continue
-      }
-      current.append(ch)
-    }
-    cells.append(current.trimmingCharacters(in: .whitespaces))
-    return cells
-  }
-
-  private static func isSeparatorRow(_ cells: [String]) -> Bool {
-    cells.allSatisfy { cell in
-      let stripped = cell.trimmingCharacters(in: .whitespaces)
-      guard stripped.isEmpty == false else { return false }
-      return stripped.allSatisfy { $0 == "-" || $0 == ":" } && stripped.contains("-")
-    }
-  }
-
-  private static func escapeCSVField(_ field: String) -> String {
-    let needsQuotes = field.contains(",") || field.contains("\"") || field.contains("\n") || field.contains("\r")
-    guard needsQuotes else { return field }
-    let escaped = field.replacingOccurrences(of: "\"", with: "\"\"")
-    return "\"\(escaped)\""
-  }
-}
-
 /// Diagnostics-style horizontal-rule Markdown table container with smooth horizontal scrolling,
-/// edge scroll fades, and a compact copy menu (Markdown / CSV / Plain Text).
+/// edge scroll fades, and a compact Markdown copy action.
 struct MarkdownTableView: View {
   let configuration: BlockConfiguration
-  let showsCopyMenu: Bool
+  let showsCopyButton: Bool
 
   @Environment(\.displayScale) private var displayScale
 
@@ -132,8 +59,8 @@ struct MarkdownTableView: View {
         containerWidth = width
       }
 
-      if showsCopyMenu {
-        copyMenu
+      if showsCopyButton {
+        copyButton
       }
     }
     .onDisappear {
@@ -155,26 +82,9 @@ struct MarkdownTableView: View {
     }
   }
 
-  private var copyMenu: some View {
-    Menu {
-      Button {
-        copyTable(configuration.content.renderMarkdown())
-      } label: {
-        Label("Copy as Markdown", systemImage: "doc.plaintext")
-      }
-
-      Button {
-        let md = configuration.content.renderMarkdown()
-        copyTable(MarkdownTableSerializer.csv(fromMarkdown: md))
-      } label: {
-        Label("Copy as CSV", systemImage: "tablecells")
-      }
-
-      Button {
-        copyTable(configuration.content.renderPlainText())
-      } label: {
-        Label("Copy Plain Text", systemImage: "text.alignleft")
-      }
+  private var copyButton: some View {
+    Button {
+      copyTable(configuration.content.renderMarkdown())
     } label: {
       HStack(spacing: 4) {
         Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
@@ -190,7 +100,7 @@ struct MarkdownTableView: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .accessibilityLabel(didCopy ? "Copied table" : "Copy table")
+    .accessibilityLabel(didCopy ? "Copied table" : "Copy table as Markdown")
     #if os(iOS)
     .sensoryFeedback(.success, trigger: copyFeedbackCount)
     #endif

@@ -1,5 +1,4 @@
 import SwiftUI
-import MarkdownUI
 
 #if os(iOS)
 import UIKit
@@ -21,7 +20,6 @@ public struct CodeBlock: View {
   public var maxHeight: CGFloat?
 
   @Environment(\.displayScale) private var displayScale
-  @Environment(\.assistantMessageCodeSyntaxHighlighter) private var codeSyntaxHighlighter
 
   @State private var isWrapped: Bool
   @State private var didCopy: Bool = false
@@ -51,7 +49,7 @@ public struct CodeBlock: View {
   }
 
   public var body: some View {
-    let trimmed = text.hasSuffix("\n") ? String(text.dropLast()) : text
+    let trimmed = stripSingleTrailingNewline(text)
     let normalizedLanguage = DefaultCodeSyntaxHighlighter.normalizeLanguage(language)
     let isDiff = isError == false && normalizedLanguage == "diff"
 
@@ -190,7 +188,7 @@ public struct CodeBlock: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
     } else {
-      codeSyntaxHighlighter
+      DefaultCodeSyntaxHighlighter()
         .highlightCode(trimmed, language: language)
         .font(.system(.footnote, design: .monospaced))
         .lineSpacing(3.5)
@@ -201,13 +199,12 @@ public struct CodeBlock: View {
   }
 
   private func diffBody(_ content: String) -> some View {
-    let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
+    let lines = DefaultCodeSyntaxHighlighter.classifyDiffLines(content)
     return VStack(alignment: .leading, spacing: 0) {
-      ForEach(Array(lines.enumerated()), id: \.offset) { _, rawLine in
-        let line = String(rawLine)
-        let style = diffLineStyle(line)
+      ForEach(Array(lines.enumerated()), id: \.offset) { _, entry in
+        let style = diffLineStyle(entry.kind)
         HStack(spacing: 0) {
-          Text(line.isEmpty ? " " : line)
+          Text(entry.line.isEmpty ? " " : entry.line)
             .font(.system(.footnote, design: .monospaced))
             .foregroundStyle(style.foreground)
           Spacer(minLength: 0)
@@ -222,23 +219,32 @@ public struct CodeBlock: View {
     .padding(.vertical, 7)
   }
 
-  private func diffLineStyle(_ line: String) -> (foreground: Color, background: Color) {
-    if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ") {
+  private func diffLineStyle(_ kind: DiffLineKind) -> (foreground: Color, background: Color) {
+    switch kind {
+    case .header:
       return (.secondary, .clear)
-    }
-    if line.hasPrefix("@@") {
+    case .hunk:
       return (.aikitDiffHunkForeground, Color.aikitDiffHunkForeground.opacity(0.08))
-    }
-    if line.hasPrefix("+") {
+    case .added:
       return (.aikitDiffAddedForeground, .aikitDiffAddedBackground)
-    }
-    if line.hasPrefix("-") {
+    case .removed:
       return (.aikitDiffRemovedForeground, .aikitDiffRemovedBackground)
+    case .context:
+      return (DefaultCodeSyntaxHighlighter.Palette.standard.plain, .clear)
     }
-    return (CodeSyntaxPalette.standard.plain, .clear)
   }
 
   // MARK: - Helpers
+
+  private func stripSingleTrailingNewline(_ value: String) -> String {
+    if value.hasSuffix("\r\n") {
+      return String(value.dropLast())
+    }
+    if value.hasSuffix("\n") || value.hasSuffix("\r") {
+      return String(value.dropLast())
+    }
+    return value
+  }
 
   private var headerIconName: String {
     if isError { return "exclamationmark.triangle" }

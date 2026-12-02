@@ -61,7 +61,7 @@ final class ToolWorkPresentationTests: XCTestCase {
     XCTAssertFalse(summary.hasFailure)
   }
 
-  func testSummarizeGroupPreservesCustomStatusStringsForHomogeneousTools() {
+  func testSummarizeGroupHonorsPerToolAndDefaultStatusStrings() {
     let items: [WorkLogItem] = [
       .tool(.init(toolCallID: "1", toolName: "search_exercises", state: .outputAvailable(preliminary: false))),
       .tool(.init(toolCallID: "2", toolName: "search_exercises", state: .outputAvailable(preliminary: false))),
@@ -71,11 +71,62 @@ final class ToolWorkPresentationTests: XCTestCase {
       "search_exercises": ToolStatusStrings(loading: "Searching…", success: "Found exercises", error: "Search failed"),
     ]
 
-    let summary = ToolWorkPresentation.summarizeGroup(items: items, toolStatusStrings: strings)
-    XCTAssertEqual(summary.label, "Found exercises · 3")
+    let perToolSummary = ToolWorkPresentation.summarizeGroup(items: items, toolStatusStrings: strings)
+    XCTAssertEqual(perToolSummary.label, "Found exercises · 3")
+
+    let customDefault = ToolStatusStrings(loading: "Working…", success: "Finished", error: "Failed")
+    let defaultSummary = ToolWorkPresentation.summarizeGroup(items: items, defaultStatusStrings: customDefault)
+    XCTAssertEqual(defaultSummary.label, "Finished · 3")
   }
 
-  func testWorkLogGrouperFoldsAcrossStepStartAndInterleavedReasoningWhilePreservingTextAndApprovals() {
+  func testExpandedPayloadFormattingPreservesMultiFieldPayloadsAndOnlyUnwrapsSingleFields() {
+    let singleCommand = ChatToolPart(
+      toolCallID: "1",
+      toolName: "bash",
+      input: .object(["command": .string("  swift test\n")]),
+      output: .object(["stdout": .string("  passed\n")]),
+      state: .outputAvailable(preliminary: false)
+    )
+    let singleInput = ToolWorkPresentation.formattedInputPayload(singleCommand)
+    XCTAssertEqual(singleInput?.language, "bash")
+    XCTAssertEqual(singleInput?.text, "  swift test\n")
+    let singleOutput = ToolWorkPresentation.formattedOutputPayload(singleCommand)
+    XCTAssertEqual(singleOutput?.text, "  passed\n")
+
+    let multiFieldCommand = ChatToolPart(
+      toolCallID: "2",
+      toolName: "bash",
+      input: .object(["command": .string("swift test"), "cwd": .string("/repo")]),
+      output: .object([
+        "stdout": .string("ok"),
+        "stderr": .string("warning: deprecated"),
+        "exitCode": .number(0),
+      ]),
+      state: .outputAvailable(preliminary: false)
+    )
+    let multiInput = ToolWorkPresentation.formattedInputPayload(multiFieldCommand)
+    XCTAssertEqual(multiInput?.language, "json")
+    XCTAssertTrue(multiInput?.text.contains("\"cwd\"") == true)
+    XCTAssertTrue(multiInput?.text.contains("\"command\"") == true)
+
+    let multiOutput = ToolWorkPresentation.formattedOutputPayload(multiFieldCommand)
+    XCTAssertEqual(multiOutput?.language, "json")
+    XCTAssertTrue(multiOutput?.text.contains("\"stderr\"") == true)
+    XCTAssertTrue(multiOutput?.text.contains("\"exitCode\"") == true)
+
+    let multiFieldPatch = ChatToolPart(
+      toolCallID: "3",
+      toolName: "edit_file",
+      input: .object(["file_path": .string("Sources/App.swift"), "patch": .string("+let x = 1")]),
+      state: .outputAvailable(preliminary: false)
+    )
+    let patchInput = ToolWorkPresentation.formattedInputPayload(multiFieldPatch)
+    XCTAssertEqual(patchInput?.language, "json")
+    XCTAssertTrue(patchInput?.text.contains("Sources/App.swift") == true)
+    XCTAssertTrue(patchInput?.text.contains("+let x = 1") == true)
+  }
+
+  func testWorkLogGrouperFoldsAcrossStepStartAndInterleavedReasoningWhilePreservingTextApprovalsAndExcludedTools() {
     let parts: [ChatMessagePart] = [
       .reasoning(.init(id: "r1", text: "Plan", state: .done)),
       .tool(.init(toolCallID: "t1", toolName: "read_file", state: .outputAvailable(preliminary: false))),
@@ -84,11 +135,17 @@ final class ToolWorkPresentationTests: XCTestCase {
       .text(.init(id: "txt1", text: "Mid-turn explanation stays visible.", state: .done)),
       .tool(.init(toolCallID: "t3", toolName: "edit_file", state: .outputAvailable(preliminary: false))),
       .tool(.init(toolCallID: "t4", toolName: "bash", state: .outputAvailable(preliminary: false))),
-      .tool(.init(toolCallID: "t5", toolName: "bash", approval: .init(id: "ap1"), state: .approvalRequested(approvalID: "ap1"))),
+      .tool(.init(toolCallID: "t5", toolName: "generate_image", state: .outputAvailable(preliminary: false))),
+      .tool(.init(toolCallID: "t6", toolName: "bash", approval: .init(id: "ap1"), state: .approvalRequested(approvalID: "ap1"))),
     ]
 
-    let grouped = AssistantPartGrouper.group(parts, grouping: .workLog, showsReasoning: true)
-    XCTAssertEqual(grouped.count, 4)
+    let grouped = AssistantPartGrouper.group(
+      parts,
+      grouping: .workLog,
+      showsReasoning: true,
+      excludedToolNames: ["generate_image"]
+    )
+    XCTAssertEqual(grouped.count, 5)
 
     guard case .workGroup(let firstItems) = grouped[0].kind else {
       return XCTFail("Expected first group to be .workGroup")
@@ -105,10 +162,15 @@ final class ToolWorkPresentationTests: XCTestCase {
     }
     XCTAssertEqual(secondItems.count, 2)
 
-    guard case .tool(let approvalTool) = grouped[3].kind else {
+    guard case .tool(let customTool) = grouped[3].kind else {
+      return XCTFail("Expected host-rendered tool to stay inline under automatic grouping")
+    }
+    XCTAssertEqual(customTool.toolCallID, "t5")
+
+    guard case .tool(let approvalTool) = grouped[4].kind else {
       return XCTFail("Expected approval-requested tool to stay uncollapsed")
     }
-    XCTAssertEqual(approvalTool.toolCallID, "t5")
+    XCTAssertEqual(approvalTool.toolCallID, "t6")
   }
 
   func testExplicitNilGroupingLeavesEveryToolStandalone() {

@@ -7,6 +7,7 @@ import Shimmer
 /// and a subtle disclosure chevron when expandable.
 struct WorkLogRow<DetailContent: View>: View {
   let iconName: String
+  var customIcon: Image? = nil
   let action: String
   var detail: String? = nil
   var usesMonospaceDetail: Bool = false
@@ -65,7 +66,7 @@ struct WorkLogRow<DetailContent: View>: View {
 
   private var headerLine: some View {
     HStack(spacing: 6) {
-      Image(systemName: iconName)
+      (customIcon ?? Image(systemName: iconName))
         .font(.system(size: 13, weight: .medium))
         .foregroundStyle(iconForegroundStyle)
         .frame(width: 18, alignment: .center)
@@ -157,6 +158,7 @@ struct WorkLogRow<DetailContent: View>: View {
 extension WorkLogRow where DetailContent == EmptyView {
   init(
     iconName: String,
+    customIcon: Image? = nil,
     action: String,
     detail: String? = nil,
     usesMonospaceDetail: Bool = false,
@@ -170,6 +172,7 @@ extension WorkLogRow where DetailContent == EmptyView {
     onToggle: (() -> Void)? = nil
   ) {
     self.iconName = iconName
+    self.customIcon = customIcon
     self.action = action
     self.detail = detail
     self.usesMonospaceDetail = usesMonospaceDetail
