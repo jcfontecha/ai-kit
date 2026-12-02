@@ -41,6 +41,29 @@ final class ToolWorkPresentationTests: XCTestCase {
     XCTAssertEqual(summary.detail, "Chat/Conversation.swift")
     XCTAssertTrue(summary.usesMonospaceDetail)
     XCTAssertTrue(summary.prefersMiddleTruncation)
+
+    let approvedTool = ChatToolPart(
+      toolCallID: "2",
+      toolName: "bash",
+      input: .object(["command": .string("git rebase origin/main")]),
+      state: .approvalResponded(approvalID: "ap-1", approved: true, reason: nil)
+    )
+    XCTAssertEqual(ToolWorkPresentation.summarize(tool: approvedTool).action, "Approved")
+    XCTAssertEqual(
+      ToolWorkPresentation.summarize(
+        tool: approvedTool,
+        statusStrings: .init(loading: "Running…", success: "Ran", error: "Failed")
+      ).action,
+      "Approved"
+    )
+
+    let rejectedTool = ChatToolPart(
+      toolCallID: "3",
+      toolName: "bash",
+      input: .object(["command": .string("rm -rf /tmp/x")]),
+      state: .approvalResponded(approvalID: "ap-2", approved: false, reason: "No")
+    )
+    XCTAssertEqual(ToolWorkPresentation.summarize(tool: rejectedTool).action, "Rejected")
   }
 
   func testSummarizeHeterogeneousGroupCapsToTwoClausesPlusRemainder() {

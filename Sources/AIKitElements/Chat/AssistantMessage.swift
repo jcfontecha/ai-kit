@@ -890,8 +890,10 @@ enum AssistantPartGrouper {
 
       case .tool(let tool):
         flushFiles()
-        // Never hide pending approvals or excluded host-rendered tools inside a collapsed group.
-        if ToolWorkPresentation.isAwaitingApproval(tool.state) || excludedToolNames.contains(tool.toolName) {
+        // Never hide pending/responded approvals or excluded host-rendered tools inside a collapsed group.
+        if ToolWorkPresentation.isAwaitingApproval(tool.state)
+          || ToolWorkPresentation.approvalResponseLabel(tool.state) != nil
+          || excludedToolNames.contains(tool.toolName) {
           flushWork()
           result.append(.init(id: "part-\(idx)", kind: .tool(tool)))
           continue

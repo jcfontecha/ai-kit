@@ -150,6 +150,11 @@ public enum ToolWorkPresentation {
     return false
   }
 
+  public static func approvalResponseLabel(_ state: ChatToolPart.State) -> String? {
+    guard case .approvalResponded(_, let approved, _) = state else { return nil }
+    return approved ? "Approved" : "Rejected"
+  }
+
   /// Classifies a tool name into a semantic coding-assistant category.
   public static func classify(toolName: String) -> ToolWorkCategory {
     let lower = toolName.lowercased()
@@ -225,12 +230,14 @@ public enum ToolWorkPresentation {
     // prefer them over generic verbs while still keeping any concise detail.
     if let statusStrings, statusStrings != .standard {
       let label: String
-      if failed {
+      if let approvalLabel = approvalResponseLabel(tool.state) {
+        label = approvalLabel
+      } else if isAwaitingApproval(tool.state) {
+        label = "Awaiting approval"
+      } else if failed {
         label = statusStrings.error
       } else if loading {
         label = statusStrings.loading
-      } else if isAwaitingApproval(tool.state) {
-        label = "Awaiting approval"
       } else {
         label = statusStrings.success
       }
@@ -245,6 +252,9 @@ public enum ToolWorkPresentation {
     }
 
     let action: String = {
+      if let approvalLabel = approvalResponseLabel(tool.state) {
+        return approvalLabel
+      }
       if isAwaitingApproval(tool.state) {
         return detail == nil ? "Approve \(humanizedToolName(tool.title ?? tool.toolName))" : "Approve"
       }
