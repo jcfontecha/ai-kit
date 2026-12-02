@@ -15,6 +15,15 @@ struct ContentView: View {
         NavigationSplitView {
             List(selection: $selection) {
                 Section("Demos") {
+                    NavigationLink(value: "demo/coding-assistant") {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Coding Assistant")
+                            Text("Compact work-log tool grouping, syntax-highlighted code blocks, and diagnostics tables")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
                     NavigationLink(value: "demo/chat") {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Chat Demo")
@@ -102,7 +111,16 @@ struct ContentView: View {
             .navigationTitle("AIKit Elements")
             .searchable(text: $query, placement: .sidebar, prompt: "Search components")
         } detail: {
-            if selection == "demo/chat" {
+            if selection == "demo/coding-assistant" {
+                #if os(iOS)
+                CodingAssistantDemoView()
+                    .navigationTitle("Coding Assistant")
+                    .navigationBarTitleDisplayMode(.inline)
+                #else
+                CodingAssistantDemoView()
+                    .navigationTitle("Coding Assistant")
+                #endif
+            } else if selection == "demo/chat" {
                 #if os(iOS)
                 SimpleChatDemoView()
                     .navigationTitle("Chat Demo")

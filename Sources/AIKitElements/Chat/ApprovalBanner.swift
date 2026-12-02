@@ -28,10 +28,13 @@ public struct ApprovalBanner: View {
   }
 
   public var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 10) {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
         Image(systemName: "exclamationmark.triangle")
-        Text(title).font(.headline)
+          .font(.subheadline.weight(.medium))
+          .foregroundStyle(iconTint)
+        Text(title)
+          .font(.subheadline.weight(.semibold))
         Spacer()
       }
 
@@ -39,26 +42,39 @@ public struct ApprovalBanner: View {
       case .requested:
         if let message {
           Text(message)
+            .font(.footnote)
             .foregroundStyle(.secondary)
         }
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
           Button("Reject") { onReject?() }
             .buttonStyle(.bordered)
+            .controlSize(.small)
           Button("Approve") { onApprove?() }
             .buttonStyle(.borderedProminent)
+            .controlSize(.small)
         }
 
       case .approved:
         Label("Approved", systemImage: "checkmark.circle.fill")
+          .font(.footnote.weight(.medium))
           .foregroundStyle(.green)
 
       case .rejected:
         Label("Rejected", systemImage: "xmark.octagon.fill")
+          .font(.footnote.weight(.medium))
           .foregroundStyle(.red)
       }
     }
-    .padding(12)
-    .glassSurface(cornerRadius: 16, interactive: false, tint: tint)
+    .padding(10)
+    .glassSurface(cornerRadius: 12, interactive: false, tint: tint)
+  }
+
+  private var iconTint: Color {
+    switch state {
+    case .requested: .orange
+    case .approved: .green
+    case .rejected: .red
+    }
   }
 
   private var tint: Color? {

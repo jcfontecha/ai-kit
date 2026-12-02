@@ -17,6 +17,7 @@ public struct ReasoningDisclosure<Content: View>: View {
   @ViewBuilder public var content: () -> Content
 
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   @State private var isOpenState: Bool
   @State private var durationState: Int?
@@ -49,30 +50,47 @@ public struct ReasoningDisclosure<Content: View>: View {
   }
 
   public var body: some View {
-    DisclosureGroup(isExpanded: isExpandedBinding) {
-      content()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 16)
-        .foregroundStyle(.secondary)
-        .foregroundColor(.secondary)
-        .opacity(0.90)
-    } label: {
+    Group {
       if let header {
-        header(isStreaming, resolvedDuration)
-          .contentShape(Rectangle())
-      } else {
-        HStack(spacing: 8) {
-          Image(systemName: "brain")
-          thinkingMessage
-            .lineLimit(1)
-          Spacer(minLength: 0)
+        DisclosureGroup(isExpanded: isExpandedBinding) {
+          expandedBody
+            .padding(.top, 10)
+        } label: {
+          header(isStreaming, resolvedDuration)
+            .contentShape(Rectangle())
         }
-        .font(.body)
-        .foregroundStyle(.secondary)
-        .contentShape(Rectangle())
+        .tint(.secondary)
+      } else if getThinkingMessage != nil {
+        DisclosureGroup(isExpanded: isExpandedBinding) {
+          expandedBody
+            .padding(.top, 10)
+        } label: {
+          HStack(spacing: 6) {
+            Image(systemName: "brain")
+              .font(.system(size: 13, weight: .medium))
+              .frame(width: 18, alignment: .center)
+            thinkingMessage
+              .lineLimit(1)
+            Spacer(minLength: 0)
+          }
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .contentShape(Rectangle())
+        }
+        .tint(.secondary)
+      } else {
+        WorkLogRow(
+          iconName: "brain",
+          action: defaultLabelText,
+          isLoading: isStreaming || resolvedDuration == 0,
+          isExpandable: true,
+          isExpanded: resolvedIsOpen,
+          onToggle: { setOpen(!resolvedIsOpen) }
+        ) {
+          expandedBody
+        }
       }
     }
-    .tint(.secondary)
     .onAppear {
       if isStreaming, startTime == nil {
         startTime = Date()
@@ -80,7 +98,6 @@ public struct ReasoningDisclosure<Content: View>: View {
       scheduleAutoCloseIfNeeded()
     }
     .onChange(of: isStreaming) { _, newIsStreaming in
-      // Track duration when streaming starts and ends.
       if newIsStreaming {
         if startTime == nil {
           startTime = Date()
@@ -96,6 +113,23 @@ public struct ReasoningDisclosure<Content: View>: View {
     .onChange(of: resolvedIsOpen) { _, _ in
       scheduleAutoCloseIfNeeded()
     }
+  }
+
+  private var expandedBody: some View {
+    content()
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .foregroundStyle(.secondary)
+      .opacity(0.92)
+  }
+
+  private var defaultLabelText: String {
+    if isStreaming || resolvedDuration == 0 {
+      return "Thinking…"
+    }
+    guard let seconds = resolvedDuration else {
+      return "Thought"
+    }
+    return seconds == 1 ? "Thought for 1s" : "Thought for \(seconds)s"
   }
 
   private var resolvedIsOpen: Bool { open?.wrappedValue ?? isOpenState }
@@ -126,7 +160,13 @@ public struct ReasoningDisclosure<Content: View>: View {
       autoCloseTask = Task { @MainActor in
         try? await Task.sleep(nanoseconds: UInt64(autoCloseDelay * 1_000_000_000))
         guard hasAutoClosed == false else { return }
-        setOpen(false)
+        if reduceMotion {
+          setOpen(false)
+        } else {
+          withAnimation(.snappy(duration: 0.22)) {
+            setOpen(false)
+          }
+        }
         hasAutoClosed = true
       }
     }
@@ -145,20 +185,17 @@ public struct ReasoningDisclosure<Content: View>: View {
     if isStreaming || duration == 0 {
       return AnyView(
         ZStack(alignment: .leading) {
-          Text("Thinking...")
+          Text("Thinking…")
             .foregroundStyle(.secondary)
 
-          Text("Thinking...")
+          Text("Thinking…")
             .foregroundStyle(thinkingShimmerHighlightColor)
             .shimmering()
             .accessibilityHidden(true)
         }
       )
     }
-    if duration == nil {
-      return AnyView(Text("Thought for a few seconds").foregroundStyle(.secondary))
-    }
-    return AnyView(Text("Thought for \(duration ?? 0) seconds").foregroundStyle(.secondary))
+    return AnyView(Text(defaultLabelText).foregroundStyle(.secondary))
   }
 
   private var thinkingShimmerHighlightColor: Color {
