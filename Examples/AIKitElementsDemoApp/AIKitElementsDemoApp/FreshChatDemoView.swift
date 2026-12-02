@@ -15,8 +15,8 @@ struct FreshChatDemoView: View {
   @State private var store = OpenRouterChatStore(initialMessages: [])
   @State private var text: String = ""
   @State private var attachments: [ChatFilePart] = []
-  @State private var isShowingAddSheet: Bool = false
   @State private var editingUserMessageID: String? = nil
+  @State private var modelSelection = DemoModels.initialSelection
 
   var body: some View {
     content
@@ -28,9 +28,6 @@ struct FreshChatDemoView: View {
       }
       .onChange(of: modelID) { _, _ in
         store.configureIfPossible(apiKey: apiKey, modelID: modelID)
-      }
-      .sheet(isPresented: $isShowingAddSheet) {
-        MockAddSheet()
       }
   }
 
@@ -80,9 +77,10 @@ struct FreshChatDemoView: View {
             store.send(text: message, attachments: attachments)
             attachments.removeAll()
           },
-          onStop: { store.stop() },
-          onAdd: { isShowingAddSheet = true }
+          onStop: { store.stop() }
         )
+        .promptInputAddMenu { DemoAddMenu(attachments: $attachments) }
+        .promptInputModelPicker(DemoModels.all, selection: $modelSelection)
 
       if store.messages.isEmpty {
         Text("Start a conversation")
@@ -156,33 +154,3 @@ private func imageData(from image: PlatformImage) -> Data? {
 #Preview {
   FreshChatDemoView()
 }
-
-private struct MockAddSheet: View {
-  @Environment(\.dismiss) private var dismiss
-
-  var body: some View {
-    NavigationStack {
-      List {
-        Section("Mock actions") {
-          Button("Pick photo (mock)") {}
-          Button("Pick file (mock)") {}
-          Button("Take photo (mock)") {}
-        }
-
-        Section {
-          Button("Close") { dismiss() }
-        }
-      }
-      .navigationTitle("Add")
-      #if os(iOS)
-      .navigationBarTitleDisplayMode(.inline)
-      #endif
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done") { dismiss() }
-        }
-      }
-    }
-  }
-}
-

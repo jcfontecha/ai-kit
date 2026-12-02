@@ -87,8 +87,6 @@ final class OpenRouterChatStore {
   }
 
   func clear() {
-    chatUpdates?.cancel()
-    chatUpdates = nil
     chat = nil
     configureIfPossible(apiKey: configuredKey, modelID: configuredModelID)
   }

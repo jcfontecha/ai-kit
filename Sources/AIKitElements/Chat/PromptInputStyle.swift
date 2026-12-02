@@ -43,7 +43,6 @@ public struct PromptInputStyleConfiguration {
   public var onPasteImages: (([PlatformImage]) -> Void)?
   public var onSend: (String) -> Void
   public var onStop: () -> Void
-  public var onAdd: (() -> Void)?
 
   public init(
     text: Binding<String>,
@@ -55,8 +54,7 @@ public struct PromptInputStyleConfiguration {
     focusRequestID: Binding<Int>? = nil,
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
     onSend: @escaping (String) -> Void,
-    onStop: @escaping () -> Void,
-    onAdd: (() -> Void)?
+    onStop: @escaping () -> Void
   ) {
     self.text = text
     self.status = status
@@ -68,7 +66,6 @@ public struct PromptInputStyleConfiguration {
     self.onPasteImages = onPasteImages
     self.onSend = onSend
     self.onStop = onStop
-    self.onAdd = onAdd
   }
 }
 

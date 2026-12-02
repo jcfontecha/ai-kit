@@ -20,8 +20,11 @@ private struct FocusRequestToken: Hashable {
 private struct PromptInputiOSTextField: UIViewRepresentable {
   @Binding var text: String
   @Binding var measuredHeight: CGFloat
-  let placeholder: String
+  /// The text's full height, before `maxVisibleLines` clamps it.
+  @Binding var contentHeight: CGFloat
   let maxVisibleLines: Int
+  /// Fill the height SwiftUI gives the view and scroll inside it, instead of growing line by line.
+  let fillsHeight: Bool
   let focusRequestToken: FocusRequestToken
   let onPasteImages: (([UIImage]) -> Void)?
   let onEditingChanged: ((Bool) -> Void)?
@@ -30,6 +33,7 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
     Coordinator(
       text: $text,
       measuredHeight: $measuredHeight,
+      contentHeight: $contentHeight,
       maxVisibleLines: maxVisibleLines,
       onPasteImages: onPasteImages,
       onEditingChanged: onEditingChanged
@@ -37,6 +41,8 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
   }
 
   func makeUIView(context: Context) -> UITextView {
+    // Before the first keyboard shows, so overlays can find the window it's drawn in.
+    PromptInputKeyboardHost.startTracking()
     let view = PasteAwareTextView()
     view.text = text
     view.backgroundColor = .clear
@@ -50,8 +56,6 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
     view.textContainer.lineBreakMode = .byWordWrapping
     view.textContainer.widthTracksTextView = true
     view.onPasteImages = context.coordinator.onPasteImages
-    view.placeholderLabel.text = placeholder
-    view.placeholderLabel.isHidden = text.isEmpty == false
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     view.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
@@ -91,11 +95,8 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
     if let pasteView = uiView as? PasteAwareTextView {
       pasteView.onPasteImages = context.coordinator.onPasteImages
     }
-    if let pasteView = uiView as? PasteAwareTextView {
-      pasteView.placeholderLabel.text = placeholder
-      pasteView.placeholderLabel.isHidden = uiView.text.isEmpty == false
-    }
 
+    context.coordinator.fillsHeight = fillsHeight
     context.coordinator.updateHeight(for: uiView)
     DispatchQueue.main.async {
       context.coordinator.updateHeight(for: uiView)
@@ -122,13 +123,20 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
 
     uiView.layoutIfNeeded()
     let size = uiView.sizeThatFits(CGSize(width: resolvedWidth, height: .greatestFiniteMagnitude))
-    return CGSize(width: resolvedWidth, height: size.height)
+    // Given a height, take it — all of it when filling, at most it otherwise — and scroll inside it.
+    // Reporting the full text height here instead would make the view taller than its frame.
+    guard let proposedHeight = proposal.height, proposedHeight.isFinite else {
+      return CGSize(width: resolvedWidth, height: size.height)
+    }
+    return CGSize(width: resolvedWidth, height: fillsHeight ? proposedHeight : min(size.height, proposedHeight))
   }
 
   final class Coordinator: NSObject, UITextViewDelegate {
     @Binding private var text: String
     @Binding private var measuredHeight: CGFloat
+    @Binding private var contentHeight: CGFloat
     private let maxVisibleLines: Int
+    var fillsHeight: Bool = false
     let onPasteImages: (([UIImage]) -> Void)?
     let onEditingChanged: ((Bool) -> Void)?
     var lastProposedWidth: CGFloat = 0
@@ -139,12 +147,14 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
     init(
       text: Binding<String>,
       measuredHeight: Binding<CGFloat>,
+      contentHeight: Binding<CGFloat>,
       maxVisibleLines: Int,
       onPasteImages: (([UIImage]) -> Void)?,
       onEditingChanged: ((Bool) -> Void)?
     ) {
       self._text = text
       self._measuredHeight = measuredHeight
+      self._contentHeight = contentHeight
       self.maxVisibleLines = maxVisibleLines
       self.onPasteImages = onPasteImages
       self.onEditingChanged = onEditingChanged
@@ -153,9 +163,6 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
     func textViewDidChange(_ textView: UITextView) {
       lastTextViewText = textView.text
       text = textView.text
-      if let pasteView = textView as? PasteAwareTextView {
-        pasteView.placeholderLabel.isHidden = textView.text.isEmpty == false
-      }
       updateHeight(for: textView)
 
       if let pending = pendingCaretAfterNewline {
@@ -205,9 +212,16 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
       textView.layoutIfNeeded()
       let contentSize = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
 
-      // Cap the visible height to keep the composer from growing too tall.
+      if abs(contentSize.height - contentHeight) > 0.5 {
+        contentHeight = contentSize.height
+      }
+
+      // Cap the visible height to keep the composer from growing too tall. Filling, the cap is
+      // whatever height SwiftUI gave the view.
       let lineHeight = textView.font?.lineHeight ?? 17
-      let maxHeight = ceil(lineHeight * CGFloat(max(1, maxVisibleLines)))
+      let maxHeight = fillsHeight && textView.bounds.height > 0
+        ? textView.bounds.height
+        : ceil(lineHeight * CGFloat(max(1, maxVisibleLines)))
       let clampedHeight = min(contentSize.height, maxHeight)
 
       // Allow internal scrolling only once we exceed the max height.
@@ -233,25 +247,7 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
 
   final class PasteAwareTextView: UITextView {
     var onPasteImages: (([UIImage]) -> Void)?
-    let placeholderLabel = UILabel()
     private var lastKnownWidth: CGFloat = 0
-
-    override init(frame: CGRect, textContainer: NSTextContainer?) {
-      super.init(frame: frame, textContainer: textContainer)
-      placeholderLabel.font = UIFont.preferredFont(forTextStyle: .body)
-      placeholderLabel.textColor = UIColor.label.withAlphaComponent(0.6)
-      placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
-      addSubview(placeholderLabel)
-      NSLayoutConstraint.activate([
-        placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-        placeholderLabel.topAnchor.constraint(equalTo: topAnchor),
-        placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-      ])
-    }
-
-    required init?(coder: NSCoder) {
-      fatalError("init(coder:) has not been implemented")
-    }
 
     override func layoutSubviews() {
       super.layoutSubviews()
@@ -296,7 +292,6 @@ private func dismissKeyboard() {
 #if os(macOS)
 private struct PromptInputMacTextField: NSViewRepresentable {
   @Binding var text: String
-  let placeholder: String
   let focusRequestToken: FocusRequestToken
   let onPasteImages: (([NSImage]) -> Void)?
   let onEditingChanged: ((Bool) -> Void)?
@@ -306,16 +301,12 @@ private struct PromptInputMacTextField: NSViewRepresentable {
   }
 
   func makeNSView(context: Context) -> NSTextField {
-    let field = NSTextField(string: text)
-    field.placeholderString = placeholder
+    let field = FocusReportingTextField(string: text)
+    field.onBecomeFirstResponder = { context.coordinator.onEditingChanged?(true) }
     field.isBordered = false
     field.drawsBackground = false
     field.focusRingType = .none
     field.font = NSFont.preferredFont(forTextStyle: .body)
-    field.placeholderAttributedString = NSAttributedString(
-      string: placeholder,
-      attributes: [.foregroundColor: NSColor.labelColor.withAlphaComponent(0.6)]
-    )
     field.delegate = context.coordinator
     return field
   }
@@ -334,6 +325,17 @@ private struct PromptInputMacTextField: NSViewRepresentable {
     }
   }
 
+  /// `controlTextDidBeginEditing` waits for the first keystroke; the composer opens on focus.
+  final class FocusReportingTextField: NSTextField {
+    var onBecomeFirstResponder: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+      let became = super.becomeFirstResponder()
+      if became { onBecomeFirstResponder?() }
+      return became
+    }
+  }
+
   final class Coordinator: NSObject, NSTextFieldDelegate {
     @Binding private var text: String
     let onPasteImages: (([NSImage]) -> Void)?
@@ -348,10 +350,6 @@ private struct PromptInputMacTextField: NSViewRepresentable {
       self._text = text
       self.onPasteImages = onPasteImages
       self.onEditingChanged = onEditingChanged
-    }
-
-    func controlTextDidBeginEditing(_ notification: Notification) {
-      onEditingChanged?(true)
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -378,6 +376,11 @@ private struct PromptInputMacTextField: NSViewRepresentable {
 }
 #endif
 
+/// The composer's content: text, `+`, model picker, accessories and send/stop in one surface.
+///
+/// Empty and unfocused, it is a single row — `+`, a centered placeholder, and the stop button while a
+/// reply streams. Focused or holding anything, it opens into two rows: the text on top, and `+`, the
+/// model picker, the accessories and send below. Long text adds a toggle that fills the screen.
 public struct PromptInputField: View {
   @Binding public var text: String
   public var status: ChatStatus
@@ -394,23 +397,25 @@ public struct PromptInputField: View {
   @Environment(\.chatSheetDetentSelection) private var chatSheetDetentSelection
   @Environment(\.chatSheetSupportedDetents) private var chatSheetSupportedDetents
   @Environment(\.chatSheetKeepsExpandedOnSend) private var chatSheetKeepsExpandedOnSend
+  @Environment(\.chatTheme) private var chatTheme
+  @Environment(\.promptInputAddMenu) private var addMenu
+  @Environment(\.promptInputModelPicker) private var modelPicker
 
-  // Tuning knobs
-  private let pillContentLeadingPadding: CGFloat = 10
-  private let pillContentVerticalPadding: CGFloat = 12
-  private let pillToControlPadding: CGFloat = 8
-  private let trailingControlInset: CGFloat = 6
   private let controlSize: CGFloat = 30
   private let controlIconSize: CGFloat = 16
   private var controlIconPadding: CGFloat { (controlSize - controlIconSize) / 2 }
   private let focusDelay: Duration = .milliseconds(350)
+  /// Past this many lines the full-screen toggle appears.
+  private let fullScreenToggleLineThreshold: CGFloat = 3
 
   #if os(iOS)
   @State private var iOSTextViewHeight: CGFloat = 0
+  @State private var iOSTextContentHeight: CGFloat = 0
   #endif
   @State private var internalFocusRequestID: Int = 0
   @State private var focusTask: Task<Void, Never>?
   @State private var isFocused: Bool = false
+  @State private var isFullScreen: Bool = false
 
   public init(
     text: Binding<String>,
@@ -437,81 +442,89 @@ public struct PromptInputField: View {
   }
 
   public var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      if let editing {
-        editingRow(editing)
-          .offset(y: 2)
-          .padding(.trailing, -(trailingControlWidth + trailingControlInset) + 18)
-      }
-      if attachments.isEmpty == false {
-        attachmentsRow
+    PromptInputLayout(isExpanded: isExpanded, fillsHeight: isFullScreen) {
+      if editing != nil || attachments.isEmpty == false {
+        header
+          .disabled(isBusy)
+          .layoutValue(key: PromptInputSlotKey.self, value: .header)
       }
       composerField
-      if isFocused, let expandedBottomBar {
-        expandedBottomBar
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.leading, expandedBottomBarLeadingInsetAdjustment)
-          .transition(.move(edge: .bottom).combined(with: .opacity))
+        .disabled(isBusy)
+        .layoutValue(key: PromptInputSlotKey.self, value: .field)
+      if showsAddButton {
+        addButton
+          .disabled(isBusy)
+          .opacity(isFullScreen ? 0 : 1)
+          .layoutValue(key: PromptInputSlotKey.self, value: .add)
+      }
+      accessories
+        .disabled(isBusy)
+        .opacity(isExpanded && isFullScreen == false ? 1 : 0)
+        .layoutValue(key: PromptInputSlotKey.self, value: .accessories)
+      trailingControl
+        .layoutValue(key: PromptInputSlotKey.self, value: .trailing)
+      if showsFullScreenToggle {
+        fullScreenToggle
+          .layoutValue(key: PromptInputSlotKey.self, value: .fullScreenToggle)
       }
     }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .fixedSize(horizontal: false, vertical: true)
-      .disabled(status == .streaming || status == .submitted)
-      .onAppear {
-        if editing != nil {
-          scheduleFocus()
-        } else {
-          internalFocusRequestID = 0
-        }
+    .animation(.smooth(duration: 0.3), value: isExpanded)
+    .animation(.smooth(duration: 0.35), value: isFullScreen)
+    .preference(key: PromptInputExpandedKey.self, value: isExpanded)
+    .animation(.snappy(duration: 0.2), value: trailingKind)
+    .animation(.snappy(duration: 0.2), value: showsFullScreenToggle)
+    .onAppear {
+      if editing != nil {
+        scheduleFocus()
+      } else {
+        internalFocusRequestID = 0
       }
-      .onChange(of: editing != nil) { _, newValue in
-        if newValue {
-          scheduleFocus()
-        } else {
-          focusTask?.cancel()
-          focusTask = nil
-          internalFocusRequestID = 0
-          withAnimation(expandedBottomBarAnimation) {
-            isFocused = false
-          }
-          #if os(iOS)
-          dismissKeyboard()
-          #endif
-        }
-      }
-      .onDisappear {
+    }
+    .onChange(of: editing != nil) { _, newValue in
+      if newValue {
+        scheduleFocus()
+      } else {
         focusTask?.cancel()
         focusTask = nil
         internalFocusRequestID = 0
-        withAnimation(expandedBottomBarAnimation) {
-          isFocused = false
-        }
+        isFocused = false
+        #if os(iOS)
+        dismissKeyboard()
+        #endif
       }
+    }
+    .onDisappear {
+      focusTask?.cancel()
+      focusTask = nil
+      internalFocusRequestID = 0
+      isFocused = false
+    }
+    .onChange(of: text) { _, newValue in
+      guard newValue.isEmpty else { return }
+      isFullScreen = false
       #if os(iOS)
-      .onChange(of: text) { _, newValue in
-        if newValue.isEmpty {
-          iOSTextViewHeight = 0
-        }
-      }
+      iOSTextViewHeight = 0
+      iOSTextContentHeight = 0
       #endif
-      #if os(iOS)
-      .onChange(of: status) { _, newValue in
-        // If the input was focused when we started streaming/submitting, UIKit may restore first responder when
-        // the view becomes enabled again. Explicitly dismiss to avoid the keyboard popping back up.
-        if newValue == .streaming || newValue == .submitted {
-          dismissKeyboard()
-        }
+    }
+    #if os(iOS)
+    .onChange(of: status) { _, newValue in
+      // If the input was focused when we started streaming/submitting, UIKit may restore first responder when
+      // the view becomes enabled again. Explicitly dismiss to avoid the keyboard popping back up.
+      if newValue == .streaming || newValue == .submitted {
+        dismissKeyboard()
       }
-      #endif
-      // Reserve space so multi-line text doesn't flow under the trailing control.
-      .padding(.trailing, trailingControlWidth + trailingControlInset)
-      .padding(.leading, pillContentLeadingPadding)
-      .padding(.top, pillContentVerticalPadding)
-      .padding(.bottom, pillContentBottomPadding)
-      .overlay(alignment: .bottomTrailing) {
-        trailingControl
-          .padding([.trailing, .top, .bottom], pillToControlPadding)
-      }
+    }
+    #endif
+  }
+
+  /// Collapsed is the resting pill: nothing typed, nothing attached, nothing being edited, not focused.
+  private var isExpanded: Bool {
+    isFocused || isFullScreen || text.isEmpty == false || attachments.isEmpty == false || editing != nil
+  }
+
+  private var isBusy: Bool {
+    status == .streaming || status == .submitted
   }
 
   private func scheduleFocus() {
@@ -534,7 +547,177 @@ public struct PromptInputField: View {
     text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false || attachments.isEmpty == false
   }
 
-  @Environment(\.chatTheme) private var chatTheme
+  // MARK: Header
+
+  private var header: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      if let editing {
+        editingRow(editing)
+      }
+      if attachments.isEmpty == false {
+        attachmentsRow
+      }
+    }
+  }
+
+  private func editingRow(_ editing: PromptInputEditingContext) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 10) {
+      Text(editing.title)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+
+      Spacer(minLength: 0)
+
+      Button("Cancel") {
+        editing.onCancel()
+      }
+      .buttonStyle(.plain)
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .accessibilityLabel("Cancel editing")
+    }
+  }
+
+  private var attachmentsRow: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
+          FileAttachmentPreview(attachment: attachment, size: 52, cornerRadius: 10)
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  // MARK: Text
+
+  @ViewBuilder
+  private var composerField: some View {
+    textView
+      .overlay(alignment: .top) {
+        if text.isEmpty {
+          // Centered on the pill while collapsed, then slides to the leading edge as it opens.
+          Text(placeholder)
+            .font(.body)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: isExpanded ? .leading : .center)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+      }
+  }
+
+  @ViewBuilder
+  private var textView: some View {
+    #if os(iOS)
+    // One frame for both modes: branching here would give the text view a new identity and drop focus.
+    let lineHeight = max(iOSTextViewHeight, bodyLineHeight)
+    PromptInputiOSTextField(
+      text: $text,
+      measuredHeight: $iOSTextViewHeight,
+      contentHeight: $iOSTextContentHeight,
+      maxVisibleLines: 8,
+      fillsHeight: isFullScreen,
+      focusRequestToken: resolvedFocusRequestToken,
+      onPasteImages: onPasteImages,
+      onEditingChanged: { isEditing in
+        isFocused = isEditing
+        guard isEditing else { return }
+        keepChatSheetExpandedIfConfigured()
+      }
+    )
+    .font(.body)
+    .accessibilityLabel(placeholder)
+    .frame(
+      maxWidth: .infinity,
+      minHeight: bodyLineHeight,
+      idealHeight: lineHeight,
+      maxHeight: isFullScreen ? .infinity : lineHeight,
+      alignment: .topLeading
+    )
+    #else
+    PromptInputMacTextField(
+      text: $text,
+      focusRequestToken: resolvedFocusRequestToken,
+      onPasteImages: onPasteImages,
+      onEditingChanged: { isEditing in
+        isFocused = isEditing
+      }
+    )
+    .accessibilityLabel(placeholder)
+    #endif
+  }
+
+  #if os(iOS)
+  private var bodyLineHeight: CGFloat {
+    ceil(UIFont.preferredFont(forTextStyle: .body).lineHeight)
+  }
+  #endif
+
+  private var showsFullScreenToggle: Bool {
+    #if os(iOS)
+    isFullScreen || (isExpanded && iOSTextContentHeight > bodyLineHeight * fullScreenToggleLineThreshold + 1)
+    #else
+    false
+    #endif
+  }
+
+  private var fullScreenToggle: some View {
+    Button {
+      isFullScreen.toggle()
+    } label: {
+      Image(systemName: isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(.secondary)
+        .frame(width: PromptInputLayout.toggleSize, height: PromptInputLayout.toggleSize)
+        .contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    .transition(.opacity)
+    .accessibilityLabel(isFullScreen ? "Collapse" : "Expand")
+  }
+
+  // MARK: Bottom row
+
+  private var addButtonVisibility: ChatTheme.ControlVisibility {
+    chatTheme.composer.addButton?.unavailableVisibility ?? .disabled
+  }
+
+  private var showsAddButton: Bool {
+    addMenu != nil || addButtonVisibility == .disabled
+  }
+
+  private var addButton: some View {
+    PromptInputAddButton(menu: addMenu)
+  }
+
+  private var accessories: some View {
+    HStack(spacing: 4) {
+      if let modelPicker {
+        PromptInputModelLabel(
+          configuration: modelPicker,
+          controlForeground: enabledControlForeground,
+          controlBackground: enabledControlBackground
+        )
+      }
+      if let expandedBottomBar {
+        expandedBottomBar
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    .accessibilityHidden(isExpanded == false)
+  }
+
+  private enum TrailingKind: Equatable {
+    case stop, commit, send
+  }
+
+  private var trailingKind: TrailingKind {
+    if isBusy { return .stop }
+    if editing != nil { return .commit }
+    return .send
+  }
 
   private var enabledControlForeground: Color {
     if let themed = chatTheme.composer.sendButton?.foreground { return themed }
@@ -558,62 +741,59 @@ public struct PromptInputField: View {
     #endif
   }
 
-  private var trailingControlWidth: CGFloat { controlSize }
-
-  @ViewBuilder
   private var trailingControl: some View {
-    if status == .streaming || status == .submitted {
-      Button(action: onStop) {
-        Image(systemName: "stop.fill")
-          .frame(width: controlIconSize, height: controlIconSize)
-          .padding(controlIconPadding)
-          .foregroundStyle(enabledControlForeground)
-          .background { Circle().fill(enabledControlBackground) }
-          .contentShape(Circle())
+    ZStack {
+      switch trailingKind {
+      case .stop:
+        controlButton(symbol: "stop.fill", accessibilityLabel: "Stop", action: onStop)
+      case .commit:
+        controlButton(symbol: "checkmark", accessibilityLabel: "Update message", isEnabled: sendEnabled) {
+          let msg = takeText()
+          editing?.onCommit(msg)
+        }
+      case .send:
+        // Grayed out while there's nothing to send.
+        controlButton(symbol: "arrow.up", accessibilityLabel: "Send", isEnabled: sendEnabled) {
+          onSend(takeText())
+        }
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Stop")
-    } else if let editing {
-      Button {
-        let msg = text
-        text = ""
-        #if os(iOS)
-        keepChatSheetExpandedIfConfigured()
-        dismissKeyboard()
-        #endif
-        editing.onCommit(msg)
-      } label: {
-        Image(systemName: "checkmark")
-          .frame(width: controlIconSize, height: controlIconSize)
-          .padding(controlIconPadding)
-          .foregroundStyle(enabledControlForeground)
-          .background { Circle().fill(enabledControlBackground) }
-          .contentShape(Circle())
-      }
-      .buttonStyle(.plain)
-      .disabled(sendEnabled == false)
-      .accessibilityLabel("Update message")
-    } else {
-      Button {
-        let msg = text
-        text = ""
-        #if os(iOS)
-        keepChatSheetExpandedIfConfigured()
-        dismissKeyboard()
-        #endif
-        onSend(msg)
-      } label: {
-        Image(systemName: "arrow.up")
-          .frame(width: controlIconSize, height: controlIconSize)
-          .padding(controlIconPadding)
-          .foregroundStyle(enabledControlForeground)
-          .background { Circle().fill(enabledControlBackground) }
-          .contentShape(Circle())
-      }
-      .buttonStyle(.plain)
-      .disabled(sendEnabled == false)
-      .accessibilityLabel("Send")
     }
+    .frame(width: PromptInputLayout.controlSize, height: PromptInputLayout.controlSize)
+  }
+
+  private func controlButton(
+    symbol: String,
+    accessibilityLabel: String,
+    isEnabled: Bool = true,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button(action: action) {
+      Image(systemName: symbol)
+        .frame(width: controlIconSize, height: controlIconSize)
+        .padding(controlIconPadding)
+        .foregroundStyle(isEnabled ? AnyShapeStyle(enabledControlForeground) : AnyShapeStyle(.tertiary))
+        .background {
+          Circle().fill(isEnabled ? AnyShapeStyle(enabledControlBackground) : AnyShapeStyle(.quaternary))
+        }
+        .contentShape(Circle())
+        .animation(.snappy(duration: 0.2), value: isEnabled)
+    }
+    .buttonStyle(.plain)
+    .disabled(isEnabled == false)
+    .transition(.scale(scale: 0.6).combined(with: .opacity))
+    .accessibilityLabel(accessibilityLabel)
+  }
+
+  /// Clears the field for a send or a commit and hands back what was in it.
+  private func takeText() -> String {
+    let msg = text
+    text = ""
+    isFullScreen = false
+    #if os(iOS)
+    keepChatSheetExpandedIfConfigured()
+    dismissKeyboard()
+    #endif
+    return msg
   }
 
   private func keepChatSheetExpandedIfConfigured() {
@@ -621,106 +801,189 @@ public struct PromptInputField: View {
     guard chatSheetSupportedDetents.contains(.large) else { return }
     chatSheetDetentSelection?.wrappedValue = .large
   }
+}
 
-  private func editingRow(_ editing: PromptInputEditingContext) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 10) {
-      Text(editing.title)
-        .font(.caption)
-        .foregroundStyle(.secondary)
-
-      Spacer(minLength: 0)
-
-      Button("Cancel") {
-        editing.onCancel()
-      }
-      .buttonStyle(.plain)
-      .font(.caption)
-      .foregroundStyle(.secondary)
-      .accessibilityLabel("Cancel editing")
+/// The composer's glass, shared with the controls that float beside it.
+enum PromptInputSurface {
+  /// Clear glass, so whatever scrolls underneath stays sharp, tinted toward the background so it
+  /// doesn't compete with the composer's own text: lightly at rest, more once it's open and holds
+  /// what's being typed. A theme tint gets frosted glass.
+  static func glass(theme: ChatTheme, expanded: Bool) -> Glass {
+    if let tint = theme.composer.surfaceTint {
+      return .regular.tint(tint).interactive()
     }
-    .padding(.leading, 6)
+    let opacity = expanded
+      ? theme.composer.openTintOpacity ?? defaultOpenTint
+      : theme.composer.restingTintOpacity ?? defaultRestingTint
+    return .clear.tint(backgroundColor.opacity(opacity)).interactive()
   }
 
-  private var attachmentsRow: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 8) {
-        ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
-          FileAttachmentPreview(attachment: attachment, size: 52, cornerRadius: 10)
-        }
-      }
-      .padding(.leading, 2)
-      .padding(.trailing, 4)
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
+  static let defaultRestingTint = 0.55
+  static let defaultOpenTint = 0.55
+  /// The opacity of the material under the open composer's clear glass.
+  static let defaultOpenFrost = 0.55
+
+  static func openFrost(theme: ChatTheme) -> Double {
+    theme.composer.openFrost ?? defaultOpenFrost
   }
 
-  @ViewBuilder
-  private var composerField: some View {
+  private static var backgroundColor: Color {
     #if os(iOS)
-	      PromptInputiOSTextField(
-	        text: $text,
-	        measuredHeight: $iOSTextViewHeight,
-	        placeholder: placeholder,
-	        maxVisibleLines: 8,
-	        focusRequestToken: resolvedFocusRequestToken,
-	        onPasteImages: onPasteImages,
-	        onEditingChanged: { isEditing in
-	          withAnimation(expandedBottomBarAnimation) {
-	            isFocused = isEditing
-	          }
-          guard isEditing else { return }
-          keepChatSheetExpandedIfConfigured()
-        }
-      )
-      .font(.body)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .frame(
-        height: max(
-          iOSTextViewHeight,
-          ceil(UIFont.preferredFont(forTextStyle: .body).lineHeight)
-        ),
-        alignment: .leading
-      )
-      .padding(.leading, 6)
+    Color(uiColor: .systemBackground)
+    #elseif os(macOS)
+    Color(nsColor: .windowBackgroundColor)
     #else
-	    PromptInputMacTextField(
-	      text: $text,
-	      placeholder: placeholder,
-	      focusRequestToken: resolvedFocusRequestToken,
-	      onPasteImages: onPasteImages,
-	      onEditingChanged: { isEditing in
-	        withAnimation(expandedBottomBarAnimation) {
-	          isFocused = isEditing
-        }
-      }
-    )
+    Color.white
     #endif
   }
+}
 
-  private var expandedBottomBarAnimation: Animation? {
-    guard expandedBottomBar != nil else { return nil }
-    return .easeOut(duration: expandedBottomBarAnimationDuration)
+/// Whether the field is open (focused or holding something), for the surface drawn around it.
+struct PromptInputExpandedKey: PreferenceKey {
+  static var defaultValue: Bool { false }
+
+  static func reduce(value: inout Bool, nextValue: () -> Bool) {
+    value = value || nextValue()
+  }
+}
+
+// MARK: - Layout
+
+private enum PromptInputSlot {
+  case header, field, add, accessories, trailing, fullScreenToggle
+}
+
+private struct PromptInputSlotKey: LayoutValueKey {
+  static let defaultValue: PromptInputSlot = .field
+}
+
+/// Places the composer's parts in one of its two arrangements. One layout for both — rather than an
+/// `HStack` that becomes a `VStack` — keeps the text view's identity, so focus and the keyboard
+/// survive the change, and lets SwiftUI animate every part from one arrangement to the other.
+struct PromptInputLayout: Layout {
+  var isExpanded: Bool
+  var fillsHeight: Bool
+
+  static let controlSize: CGFloat = 36
+  static let toggleSize: CGFloat = 28
+  /// Controls sit this far in from the surface edge.
+  private static let controlInset: CGFloat = 6
+  private static let collapsedHeight: CGFloat = 48
+  /// Text sits this far in from the surface edge once expanded.
+  private static let textInset: CGFloat = 16
+  private static let textTop: CGFloat = 14
+  private static let headerSpacing: CGFloat = 10
+  private static let rowSpacing: CGFloat = 4
+  private static let rowHeight: CGFloat = 44
+  private static let bottomInset: CGFloat = 2
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let width = proposal.replacingUnspecifiedDimensions().width
+    let height = arrangement(width: width, proposedHeight: proposal.height, subviews: subviews).height
+    return CGSize(width: width, height: height)
   }
 
-  private var expandedBottomBarAnimationDuration: CGFloat {
-    #if os(iOS)
-    0.22
-    #else
-    0.22
-    #endif
-  }
-
-  private var expandedBottomBarLeadingInsetAdjustment: CGFloat {
-    // Keep the leading buttons inset consistent with the trailing send/stop button inset.
-    pillToControlPadding - pillContentLeadingPadding
-  }
-
-  private var pillContentBottomPadding: CGFloat {
-    // When the expanded bottom bar is visible, align its bottom inset with the send/stop control inset.
-    if expandedBottomBar != nil, isFocused {
-      return pillToControlPadding
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let plan = arrangement(width: bounds.width, proposedHeight: bounds.height, subviews: subviews)
+    for (subview, frame) in zip(subviews, plan.frames) {
+      subview.place(
+        at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+        proposal: ProposedViewSize(frame.size)
+      )
     }
-    return pillContentVerticalPadding
+  }
+
+  private func arrangement(
+    width: CGFloat,
+    proposedHeight: CGFloat?,
+    subviews: Subviews
+  ) -> (frames: [CGRect], height: CGFloat) {
+    func subview(_ slot: PromptInputSlot) -> LayoutSubview? {
+      subviews.first { $0[PromptInputSlotKey.self] == slot }
+    }
+
+    let control = Self.controlSize
+    let hasAdd = subview(.add) != nil
+    let controlLane = Self.controlInset + control + 4
+    var frames: [PromptInputSlot: CGRect] = [:]
+    let height: CGFloat
+
+    if isExpanded {
+      var y = Self.textTop
+      let hasToggle = subview(.fullScreenToggle) != nil
+      let textWidth = width - Self.textInset * 2
+
+      // The full-screen toggle owns the top-right corner; whatever sits first leaves room for it.
+      let besideToggleWidth = textWidth - (hasToggle ? Self.toggleSize : 0)
+
+      if let header = subview(.header) {
+        let size = header.sizeThatFits(.init(width: besideToggleWidth, height: nil))
+        frames[.header] = CGRect(x: Self.textInset, y: y, width: besideToggleWidth, height: size.height)
+        y += size.height + Self.headerSpacing
+      }
+
+      let fieldWidth = besideToggleWidth
+      let measuredField = subview(.field)?.sizeThatFits(.init(width: fieldWidth, height: nil)).height ?? 0
+      let fieldHeight: CGFloat
+      if fillsHeight, let proposedHeight, proposedHeight.isFinite {
+        fieldHeight = max(proposedHeight - y - Self.rowSpacing - Self.rowHeight - Self.bottomInset, measuredField)
+      } else {
+        fieldHeight = measuredField
+      }
+      frames[.field] = CGRect(x: Self.textInset, y: y, width: fieldWidth, height: fieldHeight)
+      y += fieldHeight + Self.rowSpacing
+
+      let rowMid = y + Self.rowHeight / 2
+      frames[.add] = CGRect(x: Self.controlInset, y: rowMid - control / 2, width: control, height: control)
+      let accessoriesX = hasAdd ? Self.controlInset + control + 2 : Self.textInset - 6
+      frames[.accessories] = CGRect(
+        x: accessoriesX,
+        y: y,
+        width: max(0, width - accessoriesX - controlLane),
+        height: Self.rowHeight
+      )
+      frames[.trailing] = CGRect(
+        x: width - Self.controlInset - control,
+        y: rowMid - control / 2,
+        width: control,
+        height: control
+      )
+      frames[.fullScreenToggle] = CGRect(
+        x: width - 10 - Self.toggleSize,
+        y: 8,
+        width: Self.toggleSize,
+        height: Self.toggleSize
+      )
+      height = y + Self.rowHeight + Self.bottomInset
+    } else {
+      // Equal lanes either side keep the placeholder centered on the pill, `+` or not.
+      let leading = controlLane
+      let fieldWidth = max(0, width - leading - controlLane)
+      let fieldHeight = subview(.field)?.sizeThatFits(.init(width: fieldWidth, height: nil)).height ?? 0
+      height = max(Self.collapsedHeight, fieldHeight + 24)
+      let mid = height / 2
+
+      frames[.field] = CGRect(x: leading, y: mid - fieldHeight / 2, width: fieldWidth, height: fieldHeight)
+      frames[.add] = CGRect(x: Self.controlInset, y: mid - control / 2, width: control, height: control)
+      frames[.trailing] = CGRect(
+        x: width - Self.controlInset - control,
+        y: mid - control / 2,
+        width: control,
+        height: control
+      )
+      // Hidden while collapsed; parked where they appear so they fade in without travelling.
+      let accessoriesX = hasAdd ? Self.controlInset + control + 2 : Self.textInset - 6
+      frames[.accessories] = CGRect(
+        x: accessoriesX,
+        y: mid - Self.rowHeight / 2,
+        width: max(0, width - accessoriesX - controlLane),
+        height: Self.rowHeight
+      )
+      frames[.header] = CGRect(x: Self.textInset, y: 0, width: width - Self.textInset * 2, height: 0)
+      frames[.fullScreenToggle] = CGRect(x: width - 10 - Self.toggleSize, y: 8, width: Self.toggleSize, height: Self.toggleSize)
+    }
+
+    return (subviews.map { frames[$0[PromptInputSlotKey.self]] ?? .zero }, height)
   }
 }
 
@@ -738,85 +1001,46 @@ private struct StandardPromptInput: View {
   @Environment(\.chatTheme) private var chatTheme
 
   private let cornerRadius: CGFloat = 24
-  private let plusButtonIconSize: CGFloat = 18
-  private let plusButtonPadding: CGFloat = 14
-  private let plusButtonSpacing: CGFloat = 8
-  private var plusButtonSize: CGFloat { plusButtonIconSize + (plusButtonPadding * 2) }
   private let bottomInset: CGFloat = 4
-  private var addButtonVisibility: ChatTheme.ControlVisibility {
-    chatTheme.composer.addButton?.unavailableVisibility ?? .disabled
-  }
-  private var showsAddButton: Bool {
-    configuration.onAdd != nil || addButtonVisibility == .disabled
-  }
-  private var isAddButtonEnabled: Bool { configuration.onAdd != nil }
+
+  /// The resting pill is only this wide; it widens to the full width when it opens.
+  private let compactMaxWidth: CGFloat = 300
+
+  @State private var isExpanded = false
 
   private var surfaceGlass: Glass {
-    if let tint = chatTheme.composer.surfaceTint {
-      return .regular.tint(tint).interactive()
-    }
-    return .clear.interactive()
+    PromptInputSurface.glass(theme: chatTheme, expanded: isExpanded)
   }
 
   var body: some View {
-    GlassEffectContainer(spacing: plusButtonSpacing) {
-      HStack(alignment: .bottom, spacing: plusButtonSpacing) {
-        if showsAddButton {
-          plusButton
-        }
-        PromptInputField(
-          text: configuration.text,
-          status: configuration.status,
-          placeholder: configuration.placeholder,
-          attachments: configuration.attachments,
-          editing: configuration.editing,
-          expandedBottomBar: configuration.expandedBottomBar,
-          focusRequestID: configuration.focusRequestID,
-          onPasteImages: configuration.onPasteImages,
-          onSend: configuration.onSend,
-          onStop: configuration.onStop
-        )
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(minHeight: plusButtonSize, alignment: .center)
-        .clipShape(.rect(cornerRadius: cornerRadius))
-        .glassEffect(surfaceGlass, in: .rect(cornerRadius: cornerRadius))
+    PromptInputField(
+      text: configuration.text,
+      status: configuration.status,
+      placeholder: configuration.placeholder,
+      attachments: configuration.attachments,
+      editing: configuration.editing,
+      expandedBottomBar: configuration.expandedBottomBar,
+      focusRequestID: configuration.focusRequestID,
+      onPasteImages: configuration.onPasteImages,
+      onSend: configuration.onSend,
+      onStop: configuration.onStop
+    )
+    .onPreferenceChange(PromptInputExpandedKey.self) { isExpanded = $0 }
+    .background {
+      // Glass is either clear or fully frosted, with no amount in between; a faded material under
+      // the composer's content gives the open composer a little frost.
+      if chatTheme.composer.surfaceTint == nil {
+        Rectangle()
+          .fill(.ultraThinMaterial)
+          .opacity(isExpanded ? PromptInputSurface.openFrost(theme: chatTheme) : 0)
       }
     }
+    .clipShape(.rect(cornerRadius: cornerRadius))
+    .glassEffect(surfaceGlass, in: .rect(cornerRadius: cornerRadius))
+    .frame(maxWidth: isExpanded ? .infinity : compactMaxWidth)
+    .animation(.smooth(duration: 0.3), value: isExpanded)
     .padding(.bottom, bottomInset)
     .shadow(color: .black.opacity(0.1), radius: 10, x: 0, y: 0)
-  }
-
-  private var plusButton: some View {
-    let enabled = isAddButtonEnabled
-    let action = configuration.onAdd ?? {}
-
-    // NOTE: `glassEffect(.clear.interactive(), ...)` can consume touch events when nested in a `Button` label.
-    // Use a tap gesture on the glass view itself so it both animates and triggers the action reliably.
-    return plusButtonVisual
-      .allowsHitTesting(enabled)
-      .onTapGesture(perform: action)
-      .accessibilityAddTraits(.isButton)
-      .accessibilityLabel("Add")
-      .opacity(enabled ? 1 : 0.45)
-  }
-
-  private var plusButtonVisual: some View {
-    Image(systemName: "plus")
-      .frame(width: plusButtonSize, height: plusButtonSize)
-      .font(.system(size: plusButtonIconSize, weight: .medium))
-      .foregroundStyle(plusIconColor)
-      .glassEffect(surfaceGlass, in: .circle)
-      .contentShape(Circle())
-  }
-
-  private var plusIconColor: Color {
-    #if os(iOS) || os(tvOS) || os(watchOS)
-    Color(uiColor: .label)
-    #elseif os(macOS)
-    Color(nsColor: .labelColor)
-    #else
-    Color.primary
-    #endif
   }
 }
 
@@ -832,7 +1056,6 @@ public struct PromptInput: View {
   public var onPasteImages: (([PlatformImage]) -> Void)?
   public var onSend: (String) -> Void
   public var onStop: () -> Void
-  public var onAdd: (() -> Void)?
 
   @Environment(\.promptInputStyle) private var style
 
@@ -846,7 +1069,6 @@ public struct PromptInput: View {
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
     onSend: @escaping (String) -> Void,
     onStop: @escaping () -> Void,
-    onAdd: (() -> Void)? = nil,
     expandedBottomBar: AnyView? = nil
   ) {
     self._text = text
@@ -859,7 +1081,6 @@ public struct PromptInput: View {
     self.onPasteImages = onPasteImages
     self.onSend = onSend
     self.onStop = onStop
-    self.onAdd = onAdd
   }
 
   public init<ExpandedBottomBar: View>(
@@ -872,7 +1093,6 @@ public struct PromptInput: View {
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
     onSend: @escaping (String) -> Void,
     onStop: @escaping () -> Void,
-    onAdd: (() -> Void)? = nil,
     @ViewBuilder expandedBottomBar: () -> ExpandedBottomBar
   ) {
     self.init(
@@ -885,7 +1105,6 @@ public struct PromptInput: View {
       onPasteImages: onPasteImages,
       onSend: onSend,
       onStop: onStop,
-      onAdd: onAdd,
       expandedBottomBar: AnyView(expandedBottomBar())
     )
   }
@@ -901,8 +1120,7 @@ public struct PromptInput: View {
       focusRequestID: focusRequestID,
       onPasteImages: onPasteImages,
       onSend: onSend,
-      onStop: onStop,
-      onAdd: onAdd
+      onStop: onStop
     ))
   }
 }
@@ -919,7 +1137,6 @@ public extension View {
     showsScrollToLatestButton: Bool = true,
     onSend: @escaping (String) -> Void,
     onStop: @escaping () -> Void,
-    onAdd: (() -> Void)? = nil,
     expandedBottomBar: AnyView? = nil
   ) -> some View {
     modifier(ChatComposerModifier(
@@ -934,7 +1151,6 @@ public extension View {
       showsScrollToLatestButton: showsScrollToLatestButton,
       onSend: onSend,
       onStop: onStop,
-      onAdd: onAdd,
       expandedBottomBar: expandedBottomBar
     ))
   }
@@ -950,7 +1166,6 @@ public extension View {
     showsScrollToLatestButton: Bool = true,
     onSend: @escaping (String) -> Void,
     onStop: @escaping () -> Void,
-    onAdd: (() -> Void)? = nil,
     @ViewBuilder expandedBottomBar: () -> ExpandedBottomBar
   ) -> some View {
     chatComposer(
@@ -964,7 +1179,6 @@ public extension View {
       showsScrollToLatestButton: showsScrollToLatestButton,
       onSend: onSend,
       onStop: onStop,
-      onAdd: onAdd,
       expandedBottomBar: AnyView(expandedBottomBar())
     )
   }
@@ -979,7 +1193,6 @@ public extension View {
     height: Binding<CGFloat>,
     onSend: @escaping (String) -> Void,
     onStop: @escaping () -> Void,
-    onAdd: (() -> Void)? = nil,
     expandedBottomBar: AnyView? = nil
   ) -> some View {
     modifier(
@@ -995,8 +1208,7 @@ public extension View {
         showsScrollToLatestButton: false,
         onSend: onSend,
         onStop: onStop,
-        onAdd: onAdd,
-        expandedBottomBar: expandedBottomBar
+          expandedBottomBar: expandedBottomBar
       )
     )
   }
@@ -1011,7 +1223,6 @@ public extension View {
     height: Binding<CGFloat>,
     onSend: @escaping (String) -> Void,
     onStop: @escaping () -> Void,
-    onAdd: (() -> Void)? = nil,
     @ViewBuilder expandedBottomBar: () -> ExpandedBottomBar
   ) -> some View {
     promptInputBottomBar(
@@ -1024,13 +1235,13 @@ public extension View {
       height: height,
       onSend: onSend,
       onStop: onStop,
-      onAdd: onAdd,
       expandedBottomBar: AnyView(expandedBottomBar())
     )
   }
 }
 
 private struct ChatComposerModifier: ViewModifier {
+  @Environment(\.chatTheme) private var chatTheme
   @Binding var text: String
   let status: ChatStatus
   let placeholder: String
@@ -1042,7 +1253,6 @@ private struct ChatComposerModifier: ViewModifier {
   let showsScrollToLatestButton: Bool
   let onSend: (String) -> Void
   let onStop: () -> Void
-  let onAdd: (() -> Void)?
   let expandedBottomBar: AnyView?
 
   @State private var measuredHeight: CGFloat = 0
@@ -1086,8 +1296,7 @@ private struct ChatComposerModifier: ViewModifier {
           onPasteImages: onPasteImages,
           onSend: onSend,
           onStop: onStop,
-          onAdd: onAdd,
-          expandedBottomBar: expandedBottomBar
+              expandedBottomBar: expandedBottomBar
         )
           .padding(.horizontal, 12)
           .padding(.vertical, 8)
@@ -1109,7 +1318,8 @@ private struct ChatComposerModifier: ViewModifier {
             Image(systemName: "arrow.down")
               .font(.system(size: 13, weight: .semibold))
               .frame(width: 32, height: 32)
-              .glassEffect(.clear.interactive(), in: .circle)
+              // Matches the composer at rest.
+              .glassEffect(PromptInputSurface.glass(theme: chatTheme, expanded: false), in: .circle)
               .contentShape(Circle())
               .shadow(color: .black.opacity(0.2), radius: 10, x: 0, y: 0)
           }
@@ -1140,8 +1350,7 @@ private struct ChatComposerModifier: ViewModifier {
           onPasteImages: onPasteImages,
           onSend: onSend,
           onStop: onStop,
-          onAdd: onAdd,
-          expandedBottomBar: expandedBottomBar
+              expandedBottomBar: expandedBottomBar
         )
           .padding(.horizontal, 12)
           .padding(.top, 8)
@@ -1164,7 +1373,8 @@ private struct ChatComposerModifier: ViewModifier {
             Image(systemName: "arrow.down")
               .font(.system(size: 13, weight: .semibold))
               .frame(width: 32, height: 32)
-              .glassEffect(.clear.interactive(), in: .circle)
+              // Matches the composer at rest.
+              .glassEffect(PromptInputSurface.glass(theme: chatTheme, expanded: false), in: .circle)
               .contentShape(Circle())
               .shadow(color: .black.opacity(0.2), radius: 10, x: 0, y: 0)
           }

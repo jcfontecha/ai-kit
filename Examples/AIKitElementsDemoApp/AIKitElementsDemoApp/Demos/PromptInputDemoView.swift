@@ -60,7 +60,6 @@ struct PromptInputDemoView: View {
             onStop: { },
             expandedBottomBar: {
             HStack(spacing: 8) {
-              circleButton(symbol: "plus")
               circleButton(symbol: "magnifyingglass")
               circleButton(symbol: "mic.fill")
             }
