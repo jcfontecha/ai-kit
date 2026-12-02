@@ -98,7 +98,9 @@ struct WorkLogRow<DetailContent: View>: View {
       Text(action)
         .font(.subheadline.weight(isError ? .medium : .regular))
         .foregroundStyle(isError ? Color.red : Color.secondary)
-        .fixedSize(horizontal: true, vertical: false)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .layoutPriority(detail == nil ? 0 : 1)
 
       if let detail, detail.isEmpty == false {
         Text(detail)
