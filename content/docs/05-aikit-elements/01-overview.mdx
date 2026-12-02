@@ -65,6 +65,32 @@ It automatically:
 If you render your own composer bar instead of using `chatComposer(...)`, you must provide the bottom inset yourself via
 `conversationBottomOverlayHeight(...)`, and you should provide your own “scroll to latest” affordance.
 
+### `+` menu and model picker
+
+The composer's `+` button opens a menu you supply, and the bottom row can show a model picker:
+tapping it blurs a band of the screen and lifts the selected model into a title, with a stepped
+slider for its reasoning level below; the title opens a list of the other models. On iOS both draw
+over the keyboard without dismissing it.
+
+`PromptInputPhotosButton` turns the menu into a photo panel; the photos picked come back as
+images when it closes.
+
+```swift
+@State private var model = PromptInputModelSelection(modelID: "gpt-5", reasoningLevel: "High")
+
+Conversation(messages: chat.messages, status: chat.status)
+  .chatComposer(text: $composerText, status: chat.status, onSend: send, onStop: stop)
+  .promptInputAddMenu {
+    Button("Camera", systemImage: "camera") { /* … */ }
+    PromptInputPhotosButton { images in attach(images) }
+    Button("Files", systemImage: "paperclip") { /* … */ }
+  }
+  .promptInputModelPicker(
+    [.init(id: "gpt-5", name: "GPT-5", reasoningLevels: ["Low", "Medium", "High"])],
+    selection: $model
+  )
+```
+
 ## AssistantMessage
 
 `AssistantMessage` renders interleaved parts (text, reasoning, tools, sources, files).

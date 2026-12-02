@@ -1,0 +1,415 @@
+import PhotosUI
+import SwiftUI
+
+#if os(macOS)
+import AppKit
+import UniformTypeIdentifiers
+#endif
+
+/// A `+` menu item that picks photos and hands them back as images.
+///
+/// On iOS the menu turns into a photo panel over the keyboard; the back button returns to the menu,
+/// and the photos picked are delivered when the panel closes. Elsewhere it opens the system picker.
+public struct PromptInputPhotosButton: View {
+  let title: String
+  let systemImage: String
+  let maxSelectionCount: Int
+  let onPick: ([PlatformImage]) -> Void
+
+  @Environment(\.promptInputAddMenuActions) private var menuActions
+  @State private var fallbackSelection: [PhotosPickerItem] = []
+
+  public init(
+    _ title: String = "Photos",
+    systemImage: String = "photo.on.rectangle",
+    maxSelectionCount: Int = 10,
+    onPick: @escaping ([PlatformImage]) -> Void
+  ) {
+    self.title = title
+    self.systemImage = systemImage
+    self.maxSelectionCount = maxSelectionCount
+    self.onPick = onPick
+  }
+
+  public var body: some View {
+    #if os(macOS)
+    Button(title, systemImage: systemImage, action: openPanel)
+    #else
+    if let menuActions {
+      Button(title, systemImage: systemImage) {
+        menuActions.showPhotos(.init(maxSelectionCount: maxSelectionCount, onPick: onPick))
+      }
+    } else {
+      PhotosPicker(
+        selection: $fallbackSelection,
+        maxSelectionCount: maxSelectionCount,
+        selectionBehavior: .ordered,
+        matching: .images
+      ) {
+        Label(title, systemImage: systemImage)
+      }
+      .onChange(of: fallbackSelection) { _, items in
+        guard items.isEmpty == false else { return }
+        fallbackSelection = []
+        PromptInputPhotoLoader.deliver(items, to: onPick)
+      }
+    }
+    #endif
+  }
+
+  #if os(macOS)
+  private func openPanel() {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.image]
+    panel.allowsMultipleSelection = maxSelectionCount > 1
+    panel.canChooseDirectories = false
+    guard panel.runModal() == .OK else { return }
+    let images = panel.urls.prefix(maxSelectionCount).compactMap { NSImage(contentsOf: $0) }
+    if images.isEmpty == false { onPick(Array(images)) }
+  }
+  #endif
+}
+
+struct PromptInputPhotosRequest {
+  var maxSelectionCount: Int
+  var onPick: ([PlatformImage]) -> Void
+}
+
+/// What the `+` menu's items can ask of the menu they're in.
+struct PromptInputAddMenuActions {
+  var showPhotos: (PromptInputPhotosRequest) -> Void
+}
+
+private struct PromptInputAddMenuActionsKey: EnvironmentKey {
+  static var defaultValue: PromptInputAddMenuActions? { nil }
+}
+
+extension EnvironmentValues {
+  var promptInputAddMenuActions: PromptInputAddMenuActions? {
+    get { self[PromptInputAddMenuActionsKey.self] }
+    set { self[PromptInputAddMenuActionsKey.self] = newValue }
+  }
+}
+
+@MainActor
+enum PromptInputPhotoLoader {
+  /// Loads the picked photos off the picker's items and hands back the ones that decode, in order.
+  static func deliver(_ items: [PhotosPickerItem], to onPick: @escaping ([PlatformImage]) -> Void) {
+    Task { @MainActor in
+      var images: [PlatformImage] = []
+      for item in items {
+        guard let data = try? await item.loadTransferable(type: Data.self),
+              let image = PlatformImage(data: data) else { continue }
+        images.append(image)
+      }
+      if images.isEmpty == false { onPick(images) }
+    }
+  }
+}
+
+// MARK: - `+` button
+
+/// The composer's `+`. With a menu it opens it; without one it's a dimmed placeholder.
+struct PromptInputAddButton: View {
+  let menu: AnyView?
+
+  #if os(iOS)
+  /// Handed on to the menu, which is drawn outside this view's hierarchy.
+  @Environment(\.self) private var environment
+  @State private var presenter = PromptInputOverlayPresenter()
+  @State private var anchor = PromptInputOverlayAnchor()
+  #endif
+
+  var body: some View {
+    let icon = Image(systemName: "plus")
+      .font(.system(size: 18, weight: .regular))
+      .foregroundStyle(.primary)
+      .frame(width: PromptInputLayout.controlSize, height: PromptInputLayout.controlSize)
+      .contentShape(.circle)
+
+    if let menu {
+      #if os(iOS)
+      Button(action: present) { icon }
+        .buttonStyle(.plain)
+        .background(PromptInputOverlayAnchorView(anchor: anchor))
+        .accessibilityLabel("Add")
+      #else
+      Menu {
+        menu
+      } label: {
+        icon
+      }
+      .menuStyle(.button)
+      .buttonStyle(.plain)
+      .menuIndicator(.hidden)
+      .menuOrder(.fixed)
+      .accessibilityLabel("Add")
+      #endif
+    } else {
+      icon
+        .opacity(0.45)
+        .accessibilityLabel("Add")
+        .accessibilityAddTraits(.isButton)
+    }
+  }
+
+  #if os(iOS)
+  private func present() {
+    guard let menu, let source = anchor.view else { return }
+    _ = presenter.present(from: source, onForcedDismiss: {}) { context in
+      PromptInputAddMenuOverlay(menu: menu, context: context) {
+        presenter.dismiss()
+      }
+      // Inside the forwarded environment, so it wins over the color scheme captured with it.
+      .environment(\.colorScheme, context.colorScheme)
+      .environment(\.self, environment)
+    }
+  }
+  #endif
+}
+
+// MARK: - iOS menu
+
+#if os(iOS)
+private enum PromptInputAddMenuMetrics {
+  static let width: CGFloat = 278
+  static let padding: CGFloat = 10
+  static let cornerRadius: CGFloat = 34
+  static let rowHeight: CGFloat = 60
+  static let iconCircle: CGFloat = 40
+  static let screenMargin: CGFloat = 12
+  /// How far the menu's bottom edge sits below the `+` — over the keyboard's top row, like a sheet of
+  /// glass laid on it.
+  static let dropBelowSource: CGFloat = 88
+  static let photosInset: CGFloat = 6
+  static let photosHeightFraction: CGFloat = 0.6
+}
+
+/// The `+` menu: a glass panel that grows out of the `+` over the composer and the keyboard. Picking
+/// an item dissolves it; Photos turns it into the photo panel.
+private struct PromptInputAddMenuOverlay: View {
+  let menu: AnyView
+  let context: PromptInputOverlayContext
+  let onDismissed: () -> Void
+
+  private enum Page { case menu, photos }
+  private enum Exit { case collapse, dissolve }
+  private typealias Metrics = PromptInputAddMenuMetrics
+
+  @State private var page: Page = .menu
+  @State private var isShown = false
+  @State private var isClosing = false
+  @State private var exit: Exit = .collapse
+  @State private var menuHeight: CGFloat = 0
+  @State private var photosRequest: PromptInputPhotosRequest?
+  @State private var photoSelection: [PhotosPickerItem] = []
+
+  var body: some View {
+    GeometryReader { proxy in
+      let size = proxy.size
+      ZStack(alignment: .topLeading) {
+        PromptInputOverlayTapCatcher { close(.collapse) }
+
+        menuPanel(in: size)
+
+        if page == .photos, isShown, let photosRequest {
+          photosPanel(photosRequest, in: size)
+            // Slides, never fades: a half-transparent panel shows the keys through the picker's loading state.
+            .transition(.offset(y: size.height * Metrics.photosHeightFraction + 40))
+        }
+      }
+    }
+    .ignoresSafeArea()
+    .accessibilityAction(.escape) { close(.collapse) }
+    .onAppear {
+      withAnimation(.spring(duration: 0.4, bounce: 0.2)) {
+        isShown = true
+      }
+    }
+  }
+
+  // MARK: Menu
+
+  private func menuPanel(in size: CGSize) -> some View {
+    let source = context.sourceFrame
+    let width = min(Metrics.width, size.width - Metrics.screenMargin * 2)
+    let x = min(max(Metrics.screenMargin, source.minX - 6), size.width - width - Metrics.screenMargin)
+    let bottom = min(source.midY + Metrics.dropBelowSource, size.height - Metrics.screenMargin - 20)
+    // Grows from, and collapses back into, the `+`.
+    let anchor = UnitPoint(
+      x: (source.midX - x) / width,
+      y: menuHeight > 0 ? 1 - (bottom - source.midY) / menuHeight : 0.75
+    )
+    let visible = isShown && page == .menu
+    let dissolved = page == .photos || (isShown == false && exit == .dissolve)
+
+    return VStack(spacing: 0) {
+      menu
+    }
+    // After the item's own action, so Photos can turn the page instead of closing.
+    .buttonStyle(PromptInputMenuButtonStyle {
+      if page == .menu { close(.dissolve) }
+    })
+    .environment(\.promptInputAddMenuActions, PromptInputAddMenuActions(showPhotos: showPhotos))
+    .padding(Metrics.padding)
+    .frame(width: width)
+    .glassEffect(.regular, in: .rect(cornerRadius: Metrics.cornerRadius))
+    .onGeometryChange(for: CGFloat.self, of: \.size.height) { menuHeight = $0 }
+    .scaleEffect(visible ? 1 : (dissolved ? 1.12 : 0.3), anchor: anchor)
+    .blur(radius: visible ? 0 : (dissolved ? 14 : 4))
+    .opacity(visible ? 1 : 0)
+    .allowsHitTesting(visible)
+    .accessibilityHidden(visible == false)
+    .padding(.leading, x)
+    .frame(width: size.width, height: bottom, alignment: .bottomLeading)
+  }
+
+  // MARK: Photos
+
+  private func photosPanel(_ request: PromptInputPhotosRequest, in size: CGSize) -> some View {
+    let inset = Metrics.photosInset
+    let height = min(size.height * Metrics.photosHeightFraction, size.height - 120)
+    return PromptInputPhotosPanel(
+      selection: $photoSelection,
+      maxSelectionCount: request.maxSelectionCount,
+      onBack: backToMenu
+    )
+    .frame(width: size.width - inset * 2, height: height)
+    .position(x: size.width / 2, y: size.height - inset - height / 2)
+  }
+
+  private func showPhotos(_ request: PromptInputPhotosRequest) {
+    photosRequest = request
+    withAnimation(.smooth(duration: 0.4)) {
+      page = .photos
+    }
+  }
+
+  private func backToMenu() {
+    deliverPhotos()
+    withAnimation(.spring(duration: 0.4, bounce: 0.15)) {
+      page = .menu
+    }
+  }
+
+  private func deliverPhotos() {
+    guard let photosRequest, photoSelection.isEmpty == false else { return }
+    PromptInputPhotoLoader.deliver(photoSelection, to: photosRequest.onPick)
+    photoSelection = []
+  }
+
+  // MARK: Closing
+
+  private func close(_ style: Exit) {
+    guard isClosing == false else { return }
+    isClosing = true
+    if page == .photos { deliverPhotos() }
+    exit = style
+    withAnimation(.smooth(duration: style == .collapse ? 0.3 : 0.35)) {
+      isShown = false
+    } completion: {
+      onDismissed()
+    }
+  }
+}
+
+/// The system's photo grid, inline in a panel with a back button to the menu.
+private struct PromptInputPhotosPanel: View {
+  @Binding var selection: [PhotosPickerItem]
+  let maxSelectionCount: Int
+  let onBack: () -> Void
+
+  var body: some View {
+    PhotosPicker(
+      selection: $selection,
+      maxSelectionCount: maxSelectionCount,
+      selectionBehavior: .continuousAndOrdered,
+      matching: .images
+    ) {
+      Text("Photos")
+    }
+    .photosPickerStyle(.inline)
+    .photosPickerDisabledCapabilities(.selectionActions)
+    .photosPickerAccessoryVisibility(.hidden, edges: .all)
+    .overlay(alignment: .bottomLeading) {
+      Button(action: onBack) {
+        Image(systemName: "chevron.left")
+          .font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(.primary)
+          .frame(width: 44, height: 44)
+          .contentShape(.circle)
+      }
+      .buttonStyle(.plain)
+      .glassEffect(.regular.interactive(), in: .circle)
+      .padding(14)
+      .accessibilityLabel("Back")
+    }
+    .background(Color(uiColor: .systemBackground))
+    .clipShape(ConcentricRectangle(corners: .concentric(minimum: 28), isUniform: true))
+    .shadow(color: .black.opacity(0.15), radius: 24, y: -2)
+  }
+}
+
+/// Runs the item's action, then tells the menu, however the item was activated (touch, VoiceOver,
+/// a hardware keyboard).
+private struct PromptInputMenuButtonStyle: PrimitiveButtonStyle {
+  let onTriggered: () -> Void
+
+  func makeBody(configuration: Configuration) -> some View {
+    Button(role: configuration.role) {
+      configuration.trigger()
+      onTriggered()
+    } label: {
+      configuration.label
+    }
+    .buttonStyle(PromptInputMenuRowStyle())
+  }
+}
+
+/// A full-width row: the symbol in a tinted circle, then the title.
+private struct PromptInputMenuRowStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    PromptInputMenuRow(configuration: configuration)
+  }
+}
+
+private struct PromptInputMenuRow: View {
+  let configuration: ButtonStyleConfiguration
+
+  @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = 18
+  @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = PromptInputAddMenuMetrics.rowHeight
+  @ScaledMetric(relativeTo: .body) private var iconCircle: CGFloat = PromptInputAddMenuMetrics.iconCircle
+
+  var body: some View {
+    configuration.label
+      .labelStyle(PromptInputMenuLabelStyle(titleSize: titleSize, iconCircle: iconCircle))
+      .foregroundStyle(configuration.role == .destructive ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
+      .padding(.horizontal, 8)
+      .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+      .background {
+        RoundedRectangle(cornerRadius: (PromptInputAddMenuMetrics.cornerRadius - PromptInputAddMenuMetrics.padding))
+          .fill(Color(uiColor: .quaternarySystemFill).opacity(configuration.isPressed ? 1 : 0))
+      }
+      .contentShape(.rect)
+  }
+}
+
+private struct PromptInputMenuLabelStyle: LabelStyle {
+  let titleSize: CGFloat
+  let iconCircle: CGFloat
+
+  func makeBody(configuration: Configuration) -> some View {
+    HStack(spacing: 14) {
+      configuration.icon
+        .font(.system(size: titleSize * 0.9))
+        .frame(width: iconCircle, height: iconCircle)
+        // A fixed fill: glass re-blends hierarchical styles like `.primary.opacity(_:)` with what's
+        // behind it every frame, and a faint fill flickers in and out.
+        .background(Circle().fill(Color(uiColor: .tertiarySystemFill)))
+      configuration.title
+        .font(.system(size: titleSize))
+        .lineLimit(1)
+    }
+  }
+}
+#endif

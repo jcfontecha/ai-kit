@@ -15,7 +15,6 @@ struct SimpleChatDemoView: View {
   @State private var store = OpenRouterChatStore()
   @State private var text: String = ""
   @State private var attachments: [ChatFilePart] = []
-  @State private var isShowingAddSheet: Bool = false
   @State private var editingUserMessageID: String? = nil
 
   var body: some View {
@@ -28,9 +27,6 @@ struct SimpleChatDemoView: View {
       }
       .onChange(of: modelID) { _, _ in
         store.configureIfPossible(apiKey: apiKey, modelID: modelID)
-      }
-      .sheet(isPresented: $isShowingAddSheet) {
-        MockAddSheet()
       }
   }
 
@@ -80,9 +76,9 @@ struct SimpleChatDemoView: View {
             store.send(text: message, attachments: attachments)
             attachments.removeAll()
           },
-          onStop: { store.stop() },
-          onAdd: { isShowingAddSheet = true }
+          onStop: { store.stop() }
         )
+        .promptInputAddMenu { DemoAddMenu(attachments: $attachments) }
 
       if store.messages.isEmpty {
         Text("Start a conversation")
@@ -102,9 +98,6 @@ struct SimpleChatDemoView: View {
           .background(Color.red.opacity(0.85))
       }
     }
-    .chatTheme(ChatTheme(composer: .init(
-      surfaceTint: Color(red: 0.55, green: 0.78, blue: 1.0).opacity(0.22)
-    )))
     base
   }
 
@@ -158,33 +151,4 @@ private func imageData(from image: PlatformImage) -> Data? {
 
 #Preview {
   SimpleChatDemoView()
-}
-
-private struct MockAddSheet: View {
-  @Environment(\.dismiss) private var dismiss
-
-  var body: some View {
-    NavigationStack {
-      List {
-        Section("Mock actions") {
-          Button("Pick photo (mock)") {}
-          Button("Pick file (mock)") {}
-          Button("Take photo (mock)") {}
-        }
-
-        Section {
-          Button("Close") { dismiss() }
-        }
-      }
-      .navigationTitle("Add")
-#if os(iOS)
-      .navigationBarTitleDisplayMode(.inline)
-#endif
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done") { dismiss() }
-        }
-      }
-    }
-  }
 }

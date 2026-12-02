@@ -70,16 +70,30 @@ public struct ChatTheme: Sendable {
   public struct ComposerTheme: Sendable {
     public var sendButton: ControlTheme?
     public var addButton: AddButtonTheme?
+    /// Replaces the default surface: frosted glass in this tint.
     public var surfaceTint: Color?
+    /// How strongly the default clear glass is tinted toward the background at rest, 0–1.
+    public var restingTintOpacity: Double?
+    /// How strongly it's tinted once the composer opens, 0–1.
+    public var openTintOpacity: Double?
+    /// How much frost the open composer gets: the opacity of the system's thinnest material under
+    /// its content, 0–1.
+    public var openFrost: Double?
 
     public init(
       sendButton: ControlTheme? = nil,
       addButton: AddButtonTheme? = nil,
-      surfaceTint: Color? = nil
+      surfaceTint: Color? = nil,
+      restingTintOpacity: Double? = nil,
+      openTintOpacity: Double? = nil,
+      openFrost: Double? = nil
     ) {
       self.sendButton = sendButton
       self.addButton = addButton
       self.surfaceTint = surfaceTint
+      self.restingTintOpacity = restingTintOpacity
+      self.openTintOpacity = openTintOpacity
+      self.openFrost = openFrost
     }
   }
 

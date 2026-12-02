@@ -15,8 +15,8 @@ struct BottomBarChatDemoView: View {
   @State private var store = OpenRouterChatStore()
   @State private var text: String = ""
   @State private var attachments: [ChatFilePart] = []
-  @State private var isShowingAddSheet: Bool = false
   @State private var editingUserMessageID: String? = nil
+  @State private var modelSelection = DemoModels.initialSelection
 
   var body: some View {
     content
@@ -28,9 +28,6 @@ struct BottomBarChatDemoView: View {
       }
       .onChange(of: modelID) { _, _ in
         store.configureIfPossible(apiKey: apiKey, modelID: modelID)
-      }
-      .sheet(isPresented: $isShowingAddSheet) {
-        MockAddSheet()
       }
   }
 
@@ -81,15 +78,24 @@ struct BottomBarChatDemoView: View {
             attachments.removeAll()
           },
           onStop: { store.stop() },
-          onAdd: { isShowingAddSheet = true },
           expandedBottomBar: {
-            HStack(spacing: 8) {
-              circleButton(symbol: "plus") { isShowingAddSheet = true }
-              circleButton(symbol: "magnifyingglass") {}
-              circleButton(symbol: "mic.fill") {}
+            // The spacer pushes the mic to the end of the row, next to send.
+            HStack(spacing: 0) {
+              Spacer(minLength: 0)
+              Button {} label: {
+                Image(systemName: "mic")
+                  .font(.system(size: 18, weight: .regular))
+                  .foregroundStyle(.primary)
+                  .frame(width: 36, height: 36)
+                  .contentShape(.rect)
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel("Dictate")
             }
           }
         )
+        .promptInputAddMenu { DemoAddMenu(attachments: $attachments) }
+        .promptInputModelPicker(DemoModels.all, selection: $modelSelection)
 
       if store.messages.isEmpty {
         Text("Start a conversation")
@@ -129,17 +135,6 @@ struct BottomBarChatDemoView: View {
     )
   }
 
-  private func circleButton(symbol: String, action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-      Image(systemName: symbol)
-        .font(.system(size: 14, weight: .medium))
-        .frame(width: 34, height: 34)
-        .foregroundStyle(.primary)
-        .background(Color.gray.opacity(0.15), in: .circle)
-    }
-    .buttonStyle(.plain)
-  }
-
   private func userText(from message: ChatMessage) -> String {
     message.parts.compactMap { part in
       guard case let .text(text) = part else { return nil }
@@ -169,33 +164,4 @@ private func imageData(from image: NSImage) -> Data? {
 
 #Preview {
   BottomBarChatDemoView()
-}
-
-private struct MockAddSheet: View {
-  @Environment(\.dismiss) private var dismiss
-
-  var body: some View {
-    NavigationStack {
-      List {
-        Section("Mock actions") {
-          Button("Pick photo (mock)") {}
-          Button("Pick file (mock)") {}
-          Button("Take photo (mock)") {}
-        }
-
-        Section {
-          Button("Close") { dismiss() }
-        }
-      }
-      .navigationTitle("Add")
-#if os(iOS)
-      .navigationBarTitleDisplayMode(.inline)
-#endif
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done") { dismiss() }
-        }
-      }
-    }
-  }
 }
