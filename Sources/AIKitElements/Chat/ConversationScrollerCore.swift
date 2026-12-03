@@ -174,6 +174,28 @@ struct ConversationScrollerCore {
       return nil
     }
 
+    // Transcript cleared: reset any stale anchor, target, and tail spacer.
+    if rows.isEmpty {
+      handledAnchorIDs.removeAll()
+      anchoredRowID = nil
+      anchoredTargetOffset = nil
+      spacerHeight = 0
+      mode = .followingBottom
+      return nil
+    }
+
+    // Invalidate a disappeared anchor before command selection so combined
+    // updates (e.g. prepending history while deleting the anchored row) cannot
+    // return early with a stale anchor or tail spacer.
+    if let anchoredID = anchoredRowID, newIDs.contains(anchoredID) == false {
+      anchoredRowID = nil
+      anchoredTargetOffset = nil
+      spacerHeight = 0
+      if mode == .anchoredToMessage {
+        mode = .followingBottom
+      }
+    }
+
     // Prepended (older messages paged in): the prior first row is now deeper in
     // the list. Keep it visually stable, and mark the newly shown history
     // handled so it never anchors.
@@ -279,8 +301,11 @@ struct ConversationScrollerCore {
 
     // Free-scrolling: being back at the end re-arms follow; nearing the top
     // loads an older page (once the previous page has landed in the rows).
+    // With synchronous UIKit layout, wait for `.idle` to re-arm so an upward
+    // flick starting within 8pt of the end is never pulled back to the bottom
+    // on the first deceleration frame.
     if mode == .freeScrolling {
-      if canRearmFollow, (isUserDragging != true || spacerHeight == 0) {
+      if usesSynchronousLayout == false, canRearmFollow {
         rearmFollow()
       } else if isAtEnd == false, visibleCount <= knownRowIDs.count,
                 visibleCount < totalDisplayCount,
@@ -377,14 +402,20 @@ struct ConversationScrollerCore {
 
   // MARK: - Mode transitions
 
-  // Re-arm only within the edge threshold of the REAL end, where any leftover
-  // tail spacer extends below the fold and dropping it removes invisible
-  // scroll range with no visual change. Deeper in the spacer (a freshly
-  // anchored turn the reader just grabbed) isAtEnd is also true, but dropping
-  // the spacer there would clamp the offset and snap the view against the
-  // reader's finger — stay released until the reader returns to the real end.
+  // Re-arm only within the edge threshold of the reachable REAL end, where any
+  // leftover tail spacer extends below the fold and dropping it removes
+  // invisible scroll range with no visual change. Deeper in the spacer (a
+  // freshly anchored turn the reader just grabbed) isAtEnd is also true, but
+  // dropping the spacer there would clamp the offset and snap the view against
+  // the reader's finger — stay released until the reader returns to the real
+  // end. Using the clamped `realEndOffsetY` also lets a short transcript re-arm
+  // at its only resting offset after a bounce.
   private var canRearmFollow: Bool {
-    abs(distanceFromEnd) <= K.scrollEdgeThreshold
+    if usesSynchronousLayout {
+      guard endMarkerContentMaxY.isFinite else { return false }
+      return abs(realEndOffsetY - geometry.offsetY) <= K.scrollEdgeThreshold
+    }
+    return abs(distanceFromEnd) <= K.scrollEdgeThreshold
   }
 
   private mutating func rearmFollow() {

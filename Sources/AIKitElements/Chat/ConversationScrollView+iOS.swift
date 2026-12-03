@@ -61,12 +61,45 @@ struct ConversationCollectionView<MessageView: View>: UIViewControllerRepresenta
 }
 
 private final class ConversationIntrinsicCollectionView: UICollectionView {
-  var onDidLayoutSubviews: (() -> Void)?
+  var onDidLayoutSubviews: (@MainActor () -> Void)?
+  var onAccessibilityScrollSucceeded: (@MainActor (CGFloat, CGFloat) -> Void)?
 
   override func layoutSubviews() {
     super.layoutSubviews()
     onDidLayoutSubviews?()
   }
+
+  override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+    let previousOffsetY = contentOffset.y
+    let didScroll = super.accessibilityScroll(direction)
+    if didScroll {
+      onAccessibilityScrollSucceeded?(previousOffsetY, contentOffset.y)
+    }
+    return didScroll
+  }
+}
+
+@MainActor
+private func makeConversationCollectionLayout(spacing: ChatTheme.Spacing) -> UICollectionViewCompositionalLayout {
+  let itemSize = NSCollectionLayoutSize(
+    widthDimension: .fractionalWidth(1.0),
+    heightDimension: .estimated(64)
+  )
+  let item = NSCollectionLayoutItem(layoutSize: itemSize)
+  let groupSize = NSCollectionLayoutSize(
+    widthDimension: .fractionalWidth(1.0),
+    heightDimension: .estimated(64)
+  )
+  let group = NSCollectionLayoutGroup.vertical(layoutSize: groupSize, subitems: [item])
+  let section = NSCollectionLayoutSection(group: group)
+  section.interGroupSpacing = spacing.messageRow
+  section.contentInsets = NSDirectionalEdgeInsets(
+    top: spacing.contentPadding.top,
+    leading: spacing.contentPadding.leading,
+    bottom: spacing.contentPadding.bottom,
+    trailing: spacing.contentPadding.trailing
+  )
+  return UICollectionViewCompositionalLayout(section: section)
 }
 
 @MainActor
@@ -105,7 +138,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
   private lazy var collectionView: ConversationIntrinsicCollectionView = {
     let view = ConversationIntrinsicCollectionView(
       frame: .zero,
-      collectionViewLayout: Self.makeLayout(spacing: spacing)
+      collectionViewLayout: makeConversationCollectionLayout(spacing: spacing)
     )
     view.backgroundColor = .clear
     view.alwaysBounceVertical = true
@@ -118,6 +151,9 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     view.delegate = self
     view.onDidLayoutSubviews = { [weak self] in
       self?.handleCollectionViewDidLayoutSubviews()
+    }
+    view.onAccessibilityScrollSucceeded = { [weak self] previousOffsetY, currentOffsetY in
+      self?.handleAccessibilityScrollSucceeded(previousOffsetY: previousOffsetY, currentOffsetY: currentOffsetY)
     }
     return view
   }()
@@ -133,6 +169,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
       cell.backgroundConfiguration = .clear()
       cell.contentConfiguration = UIHostingConfiguration {
         builder(message)
+          .id(message.id)
           .frame(maxWidth: .infinity, alignment: .leading)
           .transformEnvironment(\.self) { target in
             if let capturedEnvironment {
@@ -233,7 +270,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
 
     if self.spacing.messageRow != spacing.messageRow || self.spacing.contentPadding != spacing.contentPadding {
       self.spacing = spacing
-      collectionView.setCollectionViewLayout(Self.makeLayout(spacing: spacing), animated: false)
+      collectionView.setCollectionViewLayout(makeConversationCollectionLayout(spacing: spacing), animated: false)
     }
 
     let insetsChanged = self.topOverlayHeight != topOverlayHeight
@@ -288,19 +325,22 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
       nil
     }
 
+    // Always include currently visible cells alongside any changed message IDs
+    // so host `@Environment` values or closure captures refresh even when they
+    // change in the same render as streaming chunks, new IDs, or inset updates.
+    let visibleIDs = collectionView.indexPathsForVisibleItems.compactMap { dataSource.itemIdentifier(for: $0) }
+    let reconfigureIDs: [String] = if isSyncingFromScrollCallback && changedContentIDs.isEmpty {
+      []
+    } else {
+      Array(Set(changedContentIDs).union(visibleIDs))
+    }
+
     if idsChanged {
-      let existingIDs = Set(previousIDs)
-      let reconfigurable = changedContentIDs.filter { existingIDs.contains($0) }
+      let survivingIDs = Set(previousIDs).intersection(newIDs)
+      let reconfigurable = reconfigureIDs.filter { survivingIDs.contains($0) }
       applySnapshot(ids: newIDs, reconfigureIDs: reconfigurable)
-    } else if changedContentIDs.isEmpty == false {
-      reconfigureItems(changedContentIDs)
-    } else if !isSyncingFromScrollCallback && !scrollToLatestTriggered && !insetsChanged {
-      // `updateUIViewController` fired with unchanged messages (for example,
-      // an injected `@Environment` value or host closure capture changed).
-      let visibleIDs = collectionView.indexPathsForVisibleItems.compactMap { dataSource.itemIdentifier(for: $0) }
-      if visibleIDs.isEmpty == false {
-        reconfigureItems(visibleIDs)
-      }
+    } else if reconfigureIDs.isEmpty == false {
+      reconfigureItems(reconfigureIDs)
     }
 
     if let contentCommand {
@@ -534,31 +574,111 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
   private func executeAnchorToRow(id: String, peek: CGFloat, animated: Bool) {
     guard let indexPath = dataSource.indexPath(for: id) else { return }
     performProgrammaticUpdate {
-      collectionView.layoutIfNeeded()
-      syncCoreGeometryFromCollectionView()
+      let startingOffsetY = collectionView.contentOffset.y
 
-      guard let attributes = collectionView.layoutAttributesForItem(at: indexPath) else { return }
+      // Materialize and self-size every intermediate row along the path to
+      // `indexPath` by stepping through laid-out item indices inside a single
+      // disabled-actions transaction. Stepping by laid-out item index rather
+      // than fixed pixel increments handles arbitrarily tall rows in one pass
+      // so `finalTargetOffsetY` uses real heights before the glide begins.
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      collectionView.layoutIfNeeded()
+
+      let visibleItems = collectionView.indexPathsForVisibleItems.map(\.item)
+      if let maxVisible = visibleItems.max(), indexPath.item > maxVisible {
+        var cursor = maxVisible
+        while cursor < indexPath.item {
+          let nextItem = min(indexPath.item, cursor + 1)
+          let nextPath = IndexPath(item: nextItem, section: 0)
+          collectionView.scrollToItem(at: nextPath, at: .top, animated: false)
+          collectionView.layoutIfNeeded()
+          var laidOutMax = collectionView.indexPathsForVisibleItems.map(\.item).max() ?? nextItem
+          if laidOutMax < nextItem {
+            collectionView.scrollToItem(at: nextPath, at: .top, animated: false)
+            collectionView.layoutIfNeeded()
+            laidOutMax = collectionView.indexPathsForVisibleItems.map(\.item).max() ?? nextItem
+          }
+          cursor = max(nextItem, laidOutMax)
+        }
+      } else if let minVisible = visibleItems.min(), indexPath.item < minVisible {
+        var cursor = minVisible
+        while cursor > indexPath.item {
+          let nextItem = max(indexPath.item, cursor - 1)
+          let nextPath = IndexPath(item: nextItem, section: 0)
+          collectionView.scrollToItem(at: nextPath, at: .bottom, animated: false)
+          collectionView.layoutIfNeeded()
+          var laidOutMin = collectionView.indexPathsForVisibleItems.map(\.item).min() ?? nextItem
+          if laidOutMin > nextItem {
+            collectionView.scrollToItem(at: nextPath, at: .bottom, animated: false)
+            collectionView.layoutIfNeeded()
+            laidOutMin = collectionView.indexPathsForVisibleItems.map(\.item).min() ?? nextItem
+          }
+          cursor = min(nextItem, laidOutMin)
+        }
+      } else if visibleItems.isEmpty {
+        var cursor = -1
+        while cursor < indexPath.item {
+          let nextItem = min(indexPath.item, cursor + 1)
+          let nextPath = IndexPath(item: nextItem, section: 0)
+          collectionView.scrollToItem(at: nextPath, at: .top, animated: false)
+          collectionView.layoutIfNeeded()
+          let laidOutMax = collectionView.indexPathsForVisibleItems.map(\.item).max() ?? nextItem
+          cursor = max(nextItem, laidOutMax)
+        }
+      }
+
+      collectionView.scrollToItem(at: indexPath, at: .top, animated: false)
+      collectionView.layoutIfNeeded()
+
+      syncCoreGeometryFromCollectionView()
+      guard let attributes = collectionView.layoutAttributesForItem(at: indexPath) else {
+        collectionView.contentOffset = CGPoint(x: 0, y: startingOffsetY)
+        CATransaction.commit()
+        return
+      }
+
       let rowMinY = attributes.frame.minY
       let contentHeight = collectionView.contentSize.height
       guard let targetOffsetY = scroller.resolveAnchorPlacement(
         rowContentMinY: rowMinY,
         contentHeight: contentHeight,
         peek: peek
-      ) else { return }
+      ) else {
+        collectionView.contentOffset = CGPoint(x: 0, y: startingOffsetY)
+        CATransaction.commit()
+        return
+      }
 
       applyContentInsetsFromCore()
+      // Settle the final target viewport so the 64pt peeking row above
+      // `indexPath` is also measured with its real height before gliding.
+      collectionView.contentOffset = CGPoint(x: 0, y: targetOffsetY)
+      collectionView.layoutIfNeeded()
 
-      let currentOffsetY = collectionView.contentOffset.y
-      if abs(targetOffsetY - currentOffsetY) <= ConversationScrollerConstants.positionEpsilon {
-        collectionView.contentOffset = CGPoint(x: 0, y: targetOffsetY)
-        syncCoreGeometryFromCollectionView()
-      } else if animated {
-        isProgrammaticScrollAnimating = true
-        collectionView.setContentOffset(CGPoint(x: 0, y: targetOffsetY), animated: true)
+      let finalTargetOffsetY: CGFloat
+      if let settledAttrs = collectionView.layoutAttributesForItem(at: indexPath),
+         let resolved = scroller.resolveAnchorPlacement(
+           rowContentMinY: settledAttrs.frame.minY,
+           contentHeight: collectionView.contentSize.height,
+           peek: peek
+         ) {
+        applyContentInsetsFromCore()
+        finalTargetOffsetY = resolved
       } else {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        collectionView.contentOffset = CGPoint(x: 0, y: targetOffsetY)
+        finalTargetOffsetY = targetOffsetY
+      }
+
+      if animated, abs(finalTargetOffsetY - startingOffsetY) > ConversationScrollerConstants.positionEpsilon {
+        // Restore the reader's starting offset before committing the disabled-
+        // actions transaction so the single visible animation starts cleanly
+        // from where they were reading and lands directly on the reading line.
+        collectionView.contentOffset = CGPoint(x: 0, y: startingOffsetY)
+        CATransaction.commit()
+        isProgrammaticScrollAnimating = true
+        collectionView.setContentOffset(CGPoint(x: 0, y: finalTargetOffsetY), animated: true)
+      } else {
+        collectionView.contentOffset = CGPoint(x: 0, y: finalTargetOffsetY)
         CATransaction.commit()
         syncCoreGeometryFromCollectionView()
       }
@@ -577,19 +697,21 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
       CATransaction.setDisableActions(true)
 
       let topInset = collectionView.adjustedContentInset.top
-      let targetViewportMinY = previousRowContentMinY - previousOffsetY - topInset
 
       // Converge in up to 3 synchronous layout passes so any newly visible
       // self-sizing cells above `referenceID` settle inside the same frame.
       for _ in 0..<3 {
         collectionView.layoutIfNeeded()
         guard let updatedMinY = contentMinY(forRowID: referenceID) else { break }
-        let currentViewportMinY = updatedMinY - collectionView.contentOffset.y - topInset
-        let residual = currentViewportMinY - targetViewportMinY
-        if abs(residual) <= ConversationScrollerConstants.positionEpsilon {
+        let adjustedY = ConversationScrollerCore.adjustedOffsetForPrepend(
+          currentOffsetY: previousOffsetY,
+          previousRowContentMinY: previousRowContentMinY,
+          updatedRowContentMinY: updatedMinY,
+          minOffsetY: -topInset
+        )
+        if abs(adjustedY - collectionView.contentOffset.y) <= ConversationScrollerConstants.positionEpsilon {
           break
         }
-        let adjustedY = max(-topInset, collectionView.contentOffset.y + residual)
         collectionView.contentOffset = CGPoint(x: 0, y: adjustedY)
       }
 
@@ -704,6 +826,8 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
           !collectionView.isTracking,
           !isProgrammaticScrollAnimating else { return }
 
+    syncCoreGeometryFromCollectionView()
+
     guard let anchoredID = scroller.core.anchoredRowID,
           let actualMinY = contentMinY(forRowID: anchoredID),
           let resolvedTarget = scroller.resolveAnchorPlacement(
@@ -731,11 +855,38 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
 
   // MARK: - UIScrollViewDelegate
 
-  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+  private func handleUserScrollIntent() {
     isProgrammaticScrollAnimating = false
     isSyncingFromScrollCallback = true
     defer { isSyncingFromScrollCallback = false }
     scroller.userScrollIntent()
+  }
+
+  private func handleAccessibilityScrollSucceeded(previousOffsetY: CGFloat, currentOffsetY: CGFloat) {
+    // Only release follow/anchor if UIKit accepted the scroll and either UIKit
+    // will animate on subsequent frames or an in-flight programmatic animation
+    // was interrupted without landing at the real bottom. Synchronous jumps
+    // without an in-flight animation were already handled by `scrollViewDidScroll`.
+    let offsetMovedSynchronously = abs(currentOffsetY - previousOffsetY) > ConversationScrollerConstants.positionEpsilon
+    if !offsetMovedSynchronously {
+      handleUserScrollIntent()
+    } else if isProgrammaticScrollAnimating {
+      isProgrammaticScrollAnimating = false
+      syncCoreGeometryFromCollectionView()
+      let landedAtRealEnd = abs(scroller.core.realEndOffsetY - currentOffsetY) <= ConversationScrollerConstants.scrollEdgeThreshold
+      if !(scroller.core.mode == .followingBottom && landedAtRealEnd) {
+        handleUserScrollIntent()
+      }
+    }
+  }
+
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    handleUserScrollIntent()
+  }
+
+  func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+    handleUserScrollIntent()
+    return true
   }
 
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -746,11 +897,52 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     defer { isSyncingFromScrollCallback = false }
 
     let geometry = currentGeometry()
+    let viewportUnchanged = abs(collectionView.bounds.size.width - lastObservedBoundsSize.width) <= ConversationScrollerConstants.positionEpsilon
+      && abs(collectionView.bounds.size.height - lastObservedBoundsSize.height) <= ConversationScrollerConstants.positionEpsilon
+      && abs(collectionView.adjustedContentInset.top - lastObservedAdjustedInset.top) <= ConversationScrollerConstants.positionEpsilon
+      && abs(collectionView.adjustedContentInset.bottom - lastObservedAdjustedInset.bottom) <= ConversationScrollerConstants.positionEpsilon
+    let previousOffsetY = scroller.core.geometry.offsetY
+    let offsetChanged = abs(geometry.offsetY - previousOffsetY) > ConversationScrollerConstants.positionEpsilon
+
+    let isInstantExternalScroll = !scrollView.isDragging
+      && !scrollView.isDecelerating
+      && !scrollView.isTracking
+      && !isProgrammaticScrollAnimating
+      && viewportUnchanged
+      && offsetChanged
+
+    // Non-drag offset changes with an unchanged viewport/inset outside any
+    // programmatic scroll (e.g. VoiceOver focus navigation, accessibility
+    // scroll, status-bar scroll-to-top, or trackpad scroll) are user intent—
+    // even if newly materialized cells adjust `contentSize.height`.
+    if isInstantExternalScroll,
+       scroller.core.mode == .followingBottom || scroller.core.mode == .anchoredToMessage {
+      scroller.userScrollIntent()
+    }
+
+    if isInstantExternalScroll {
+      // Sync the current content height before geometry/re-arm checks so
+      // self-sizing during an accessibility scroll evaluates distance and
+      // `.idle` against the live real end rather than a stale marker.
+      scroller.core.endMarkerContentMaxY = geometry.contentHeight
+    }
+
     let command = scroller.geometryChange(
       geometry,
       totalDisplayCount: totalDisplayCount,
       isUserDragging: scrollView.isDragging
     )
+    // An offset-only accessibility scroll that moves closer to the real bottom
+    // (from older messages above OR from inside a retained tail spacer below)
+    // does not emit end-dragging/end-decelerating callbacks, so settle it as
+    // idle here to re-arm bottom follow immediately.
+    if isInstantExternalScroll, scroller.core.mode == .freeScrolling {
+      let realEndY = scroller.core.realEndOffsetY
+      let movedCloserToRealEnd = abs(realEndY - geometry.offsetY) < abs(realEndY - previousOffsetY)
+      if movedCloserToRealEnd {
+        _ = scroller.scrollPhase(.idle)
+      }
+    }
     applyContentInsetsFromCore()
     if scroller.core.mode == .anchoredToMessage, !scrollView.isDragging {
       restoreAnchoredOffsetIfNeeded()
@@ -777,29 +969,10 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
 
   func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
     isProgrammaticScrollAnimating = false
-    isSyncingFromScrollCallback = true
-    defer { isSyncingFromScrollCallback = false }
-
-    syncCoreGeometryFromCollectionView()
-
-    // If an animated anchor glide traversed estimated offscreen cells whose
-    // real heights shifted the anchored row's `minY`, correct once cleanly.
-    if scroller.core.mode == .anchoredToMessage,
-       let anchoredID = scroller.core.anchoredRowID,
-       let actualMinY = contentMinY(forRowID: anchoredID),
-       let resolvedTarget = scroller.resolveAnchorPlacement(
-         rowContentMinY: actualMinY,
-         contentHeight: collectionView.contentSize.height
-       ) {
-      applyContentInsetsFromCore()
-      if abs(collectionView.contentOffset.y - resolvedTarget) > ConversationScrollerConstants.positionEpsilon {
-        performProgrammaticUpdate {
-          collectionView.contentOffset = CGPoint(x: 0, y: resolvedTarget)
-          syncCoreGeometryFromCollectionView()
-        }
-      }
+    if scroller.core.mode == .anchoredToMessage {
+      restoreAnchoredOffsetIfNeeded()
+      recordObservedLayout()
     }
-
     handleScrollIdle()
   }
 
@@ -818,28 +991,5 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     }
   }
 
-  // MARK: - Layout factory
-
-  private static func makeLayout(spacing: ChatTheme.Spacing) -> UICollectionViewCompositionalLayout {
-    let itemSize = NSCollectionLayoutSize(
-      widthDimension: .fractionalWidth(1.0),
-      heightDimension: .estimated(64)
-    )
-    let item = NSCollectionLayoutItem(layoutSize: itemSize)
-    let groupSize = NSCollectionLayoutSize(
-      widthDimension: .fractionalWidth(1.0),
-      heightDimension: .estimated(64)
-    )
-    let group = NSCollectionLayoutGroup.vertical(layoutSize: groupSize, subitems: [item])
-    let section = NSCollectionLayoutSection(group: group)
-    section.interGroupSpacing = spacing.messageRow
-    section.contentInsets = NSDirectionalEdgeInsets(
-      top: spacing.contentPadding.top,
-      leading: spacing.contentPadding.leading,
-      bottom: spacing.contentPadding.bottom,
-      trailing: spacing.contentPadding.trailing
-    )
-    return UICollectionViewCompositionalLayout(section: section)
-  }
 }
 #endif

@@ -644,3 +644,97 @@ private func syncCoreAtEnd() -> ConversationScrollerCore {
   let afterViewportMinY: CGFloat = 3216 - adjusted - 116
   #expect(beforeViewportMinY == afterViewportMinY)
 }
+
+@Test func syncLayout_upwardFlickFromWithin8ptOfEndDoesNotRearmOrPullBack() {
+  var core = syncCoreAtEnd()
+  // User begins an upward flick right at the bottom (spacerHeight == 0).
+  core.userScrollIntent()
+  #expect(core.mode == .freeScrolling)
+
+  // First drag frame moves 4pt up (still within 8pt of the end).
+  let dragCommand = core.handleGeometryChange(
+    geometry(offsetY: 280, contentHeight: 1000, containerHeight: 600, topInset: 116, bottomInset: 98),
+    totalDisplayCount: 2,
+    isUserDragging: true
+  )
+  #expect(dragCommand == nil)
+  #expect(core.mode == .freeScrolling)
+
+  // Finger lifts and deceleration carries the viewport past 8pt off-end
+  // (`isUserDragging == false`). Must NOT pull back to bottom!
+  let decelCommand = core.handleGeometryChange(
+    geometry(offsetY: 240, contentHeight: 1000, containerHeight: 600, topInset: 116, bottomInset: 98),
+    totalDisplayCount: 2,
+    isUserDragging: false
+  )
+  #expect(decelCommand == nil)
+  #expect(core.mode == .freeScrolling)
+}
+
+@Test func syncLayout_shortTranscriptRearmsFollowAfterBounce() {
+  var core = ConversationScrollerCore(usesSynchronousLayout: true)
+  _ = core.handleAppear(rows: [row("u1", anchor: true), row("a1")])
+  core.endMarkerContentMaxY = 200
+  core.geometry = geometry(offsetY: -116, contentHeight: 200, containerHeight: 600, topInset: 116, bottomInset: 98)
+
+  // Reader slightly bounces a short transcript and lets go.
+  core.userScrollIntent()
+  #expect(core.mode == .freeScrolling)
+
+  // Settles back at the only resting offset (-116). Clamped `realEndOffsetY`
+  // equals -116, so `.idle` re-arms follow even though raw distanceFromEnd is -400.
+  #expect(core.distanceFromEnd == -400)
+  #expect(core.handleScrollPhase(.idle) == nil)
+  #expect(core.mode == .followingBottom)
+}
+
+@Test func syncLayout_deletingOrClearingAnchoredTurnClearsAnchorTargetAndSpacer() {
+  var core = syncCoreAtEnd()
+  let rows = [row("u1", anchor: true), row("a1"), row("u2", anchor: true)]
+  _ = core.handleContentChange(rows: rows, rowGap: 16, bottomContentPadding: 24)
+  _ = core.resolveAnchorPlacement(rowContentMinY: 1000, contentHeight: 1060)
+  #expect(core.mode == .anchoredToMessage)
+  #expect(core.anchoredRowID == "u2")
+  #expect(core.spacerHeight > 0)
+
+  // Deleting the anchored message clears its anchor, target, and spacer.
+  _ = core.handleContentChange(rows: [row("u1", anchor: true), row("a1")], rowGap: 16, bottomContentPadding: 24)
+  #expect(core.anchoredRowID == nil)
+  #expect(core.anchoredTargetOffset == nil)
+  #expect(core.spacerHeight == 0)
+  #expect(core.mode == .followingBottom)
+
+  // Re-anchor then clear the entire transcript: spacer must stay 0 even after
+  // subsequent empty geometry updates.
+  _ = core.handleContentChange(rows: [row("u1", anchor: true), row("a1"), row("u3", anchor: true)], rowGap: 16, bottomContentPadding: 24)
+  _ = core.resolveAnchorPlacement(rowContentMinY: 1000, contentHeight: 1060)
+  #expect(core.spacerHeight > 0)
+
+  _ = core.handleContentChange(rows: [], rowGap: 16, bottomContentPadding: 24)
+  _ = core.handleGeometryChange(
+    geometry(offsetY: -116, contentHeight: 0, containerHeight: 600, topInset: 116, bottomInset: 98),
+    totalDisplayCount: 0,
+    isUserDragging: false
+  )
+  #expect(core.anchoredRowID == nil)
+  #expect(core.anchoredTargetOffset == nil)
+  #expect(core.spacerHeight == 0)
+  #expect(core.mode == .followingBottom)
+
+  // Combined prepend + anchor deletion in a single update clears the stale
+  // anchor and spacer while still returning `.preserveRowOffset`.
+  _ = core.handleContentChange(rows: [row("u1", anchor: true), row("a1"), row("u4", anchor: true)], rowGap: 16, bottomContentPadding: 24)
+  _ = core.resolveAnchorPlacement(rowContentMinY: 1000, contentHeight: 1060)
+  #expect(core.anchoredRowID == "u4")
+  #expect(core.spacerHeight > 0)
+
+  let prependCommand = core.handleContentChange(
+    rows: [row("old-0", anchor: true), row("u1", anchor: true), row("a1")],
+    rowGap: 16,
+    bottomContentPadding: 24
+  )
+  #expect(prependCommand == .preserveRowOffset(id: "u1"))
+  #expect(core.anchoredRowID == nil)
+  #expect(core.anchoredTargetOffset == nil)
+  #expect(core.spacerHeight == 0)
+}
