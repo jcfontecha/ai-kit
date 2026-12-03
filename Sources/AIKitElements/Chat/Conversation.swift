@@ -28,7 +28,7 @@ public struct Conversation<MessageView: View>: View {
   @State private var scroller = ConversationScroller()
   #else
   @State private var scroller = ConversationScroller(usesSynchronousLayout: true)
-  @State private var hostSafeAreaInsets = EdgeInsets()
+  @State private var safeAreaGlobalFrame: CGRect = .zero
   #endif
   #if DEBUG
   @State private var didCopyDebugState: Bool = false
@@ -70,24 +70,33 @@ public struct Conversation<MessageView: View>: View {
         theme: theme,
         topOverlayHeight: topOverlayHeight,
         bottomOverlayHeight: bottomOverlayHeight,
-        hostSafeAreaTop: hostSafeAreaInsets.top,
-        hostSafeAreaBottom: hostSafeAreaInsets.bottom,
+        safeAreaGlobalFrame: safeAreaGlobalFrame,
         showsScrollButton: showsScrollButton,
         scrollToLatestRequest: scrollToLatestRequest.wrappedValue,
         messageView: messageView
       )
       .ignoresSafeArea(.container, edges: [.top, .bottom])
 
+      // Safe-area probe: respects every SwiftUI safe area (navigation bar,
+      // `.safeAreaBar`, `.safeAreaInset`, and keyboard). Comparing its global
+      // frame against the collection view controller's actual view bounds
+      // gives the exact top/bottom overlap without ever double-counting regions
+      // outside the collection view (such as the keyboard when the view stops
+      // above it).
+      Color.clear
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onGeometryChange(for: CGRect.self) { proxy in
+          proxy.frame(in: .global)
+        } action: { _, newFrame in
+          safeAreaGlobalFrame = newFrame
+        }
+
       #if DEBUG
       if debugOverlayEnabled {
         debugOverlayButton
       }
       #endif
-    }
-    .onGeometryChange(for: EdgeInsets.self) { proxy in
-      proxy.safeAreaInsets
-    } action: { _, newInsets in
-      hostSafeAreaInsets = newInsets
     }
     // Set the preference outside the scroll container: preference values set
     // deep inside the scroll subtree don't propagate reliably.
