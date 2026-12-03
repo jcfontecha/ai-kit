@@ -23,8 +23,13 @@ public struct Conversation<MessageView: View>: View {
   @Environment(\.conversationTopOverlayHeight) private var topOverlayHeight
   @Environment(\.conversationScrollToLatestRequest) private var scrollToLatestRequest
 
+  #if !os(iOS)
   @State private var position = ScrollPosition(edge: .bottom)
   @State private var scroller = ConversationScroller()
+  #else
+  @State private var scroller = ConversationScroller(usesSynchronousLayout: true)
+  @State private var hostSafeAreaInsets = EdgeInsets()
+  #endif
   #if DEBUG
   @State private var didCopyDebugState: Bool = false
   #endif
@@ -55,6 +60,42 @@ public struct Conversation<MessageView: View>: View {
       ConversationScrollRow(id: message.id, isAnchor: anchorsNewUserMessagesToTop && message.role == .user)
     }
 
+    #if os(iOS)
+    ZStack(alignment: .topTrailing) {
+      ConversationCollectionView(
+        messages: visibleMessages,
+        rows: rows,
+        totalDisplayCount: displayMessages.count,
+        scroller: scroller,
+        theme: theme,
+        topOverlayHeight: topOverlayHeight,
+        bottomOverlayHeight: bottomOverlayHeight,
+        hostSafeAreaTop: hostSafeAreaInsets.top,
+        hostSafeAreaBottom: hostSafeAreaInsets.bottom,
+        showsScrollButton: showsScrollButton,
+        scrollToLatestRequest: scrollToLatestRequest.wrappedValue,
+        messageView: messageView
+      )
+      .ignoresSafeArea(.container, edges: [.top, .bottom])
+
+      #if DEBUG
+      if debugOverlayEnabled {
+        debugOverlayButton
+      }
+      #endif
+    }
+    .onGeometryChange(for: EdgeInsets.self) { proxy in
+      proxy.safeAreaInsets
+    } action: { _, newInsets in
+      hostSafeAreaInsets = newInsets
+    }
+    // Set the preference outside the scroll container: preference values set
+    // deep inside the scroll subtree don't propagate reliably.
+    .preference(
+      key: ConversationIsAtLatestForScrollButtonPreferenceKey.self,
+      value: scroller.isAtEnd
+    )
+    #else
     ScrollViewReader { proxy in
       ScrollView {
         // Everything outside the LazyVStack is non-lazy and always laid out:
@@ -122,9 +163,6 @@ public struct Conversation<MessageView: View>: View {
         apply(scroller.scrollPhase(Self.mapScrollPhase(newPhase)), proxy: proxy)
       }
       .scrollEdgeEffectStyle(.soft, for: .bottom)
-      #if os(iOS)
-      .scrollDismissesKeyboard(.interactively)
-      #endif
       .onAppear {
         apply(scroller.appear(rows: rows), proxy: proxy)
       }
@@ -153,8 +191,10 @@ public struct Conversation<MessageView: View>: View {
       key: ConversationIsAtLatestForScrollButtonPreferenceKey.self,
       value: scroller.isAtEnd
     )
+    #endif
   }
 
+  #if !os(iOS)
   private func apply(_ command: ConversationScrollCommand?, proxy: ScrollViewProxy) {
     guard let command else { return }
     // Commands are emitted from geometry/layout callbacks, where a proxy
@@ -175,7 +215,9 @@ public struct Conversation<MessageView: View>: View {
         // (verified in the sheet demo: commanded 10948.3, landed 10878.3 with
         // topInset 70). Translate so the command means what the core computed.
         position.scrollTo(y: y + scroller.core.geometry.topInset)
-      case .toRowTop(let id):
+      case .toRowTop(let id), .preserveRowOffset(let id):
+        proxy.scrollTo(id, anchor: .top)
+      case .toAnchorRow(let id, _, _):
         proxy.scrollTo(id, anchor: .top)
       }
     }
@@ -191,6 +233,7 @@ public struct Conversation<MessageView: View>: View {
     @unknown default: return .idle
     }
   }
+  #endif
 
   private static func filteredDisplayMessages(_ messages: [ChatMessage]) -> [ChatMessage] {
     messages.filter { $0.role != .system }

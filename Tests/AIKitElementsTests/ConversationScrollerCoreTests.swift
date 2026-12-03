@@ -461,3 +461,186 @@ private func anchoredCore() -> ConversationScrollerCore {
   ConversationIsAtLatestForScrollButtonPreferenceKey.reduce(value: &value) { true }
   #expect(value)
 }
+
+// MARK: - Synchronous UIKit layout semantics
+
+private func syncCoreAtEnd() -> ConversationScrollerCore {
+  var core = ConversationScrollerCore(usesSynchronousLayout: true)
+  _ = core.handleAppear(rows: [row("u0", anchor: true), row("a0")])
+  core.endMarkerContentMaxY = 1000
+  core.geometry = geometry(offsetY: 284, contentHeight: 1000, containerHeight: 600, topInset: 116, bottomInset: 98)
+  core.mode = .followingBottom
+  return core
+}
+
+@Test func syncLayout_anchorEmitsToAnchorRowAndResolvesExactOffsetInOnePass() {
+  var core = syncCoreAtEnd()
+  let command = core.handleContentChange(
+    rows: [row("u0", anchor: true), row("a0"), row("u1", anchor: true)],
+    rowGap: 16,
+    bottomContentPadding: 16
+  )
+  #expect(command == .toAnchorRow(id: "u1", peek: K.previousItemPeek, animated: true))
+  #expect(core.mode == .anchoredToMessage)
+  #expect(core.anchoredRowID == "u1")
+
+  // UIKit lays out u1 at content minY = 1016, total contentHeight = 1080.
+  // target = 1016 - topInset(116) - peek(64) = 836.
+  // spacer = 836 + 116 + 600 - 1080 = 472.
+  let target = core.resolveAnchorPlacement(rowContentMinY: 1016, contentHeight: 1080)
+  #expect(target == 836)
+  #expect(core.spacerHeight == 472)
+  #expect(core.anchoredTargetOffset == 836)
+}
+
+@Test func syncLayout_firstSendIntoEmptyChatClampsToNegativeTopInsetAndReservesSpacer() {
+  var core = ConversationScrollerCore(usesSynchronousLayout: true)
+  _ = core.handleAppear(rows: [])
+  core.geometry = geometry(offsetY: -116, contentHeight: 0, containerHeight: 600, topInset: 116, bottomInset: 98)
+
+  let command = core.handleContentChange(
+    rows: [row("u1", anchor: true)],
+    rowGap: 16,
+    bottomContentPadding: 16
+  )
+  #expect(command == .toAnchorRow(id: "u1", peek: K.previousItemPeek, animated: true))
+  #expect(core.mode == .anchoredToMessage)
+
+  // First row sits at contentPadding.top = 16; clamping to -topInset (-116)
+  // keeps it visible below the nav bar instead of scrolling under it.
+  // spacer = -116 + 116 + 600 - 80 = 520.
+  let target = core.resolveAnchorPlacement(rowContentMinY: 16, contentHeight: 80)
+  #expect(target == -116)
+  #expect(core.spacerHeight == 520)
+}
+
+@Test func syncLayout_keyboardGrowthAbsorbsIntoSpacerWhileAnchored() {
+  var core = syncCoreAtEnd()
+  _ = core.handleContentChange(
+    rows: [row("u0", anchor: true), row("a0"), row("u1", anchor: true)],
+    rowGap: 16,
+    bottomContentPadding: 16
+  )
+  let target = core.resolveAnchorPlacement(rowContentMinY: 1016, contentHeight: 1080)
+  #expect(target == 836)
+  #expect(core.spacerHeight == 472)
+
+  // Keyboard rises 300pt: bottomInset 98 -> 398, containerHeight 600 -> 300.
+  // Spacer shrinks 1:1 (472 -> 172) while anchoredTargetOffset stays 836.
+  let command = core.handleGeometryChange(
+    geometry(offsetY: 836, contentHeight: 1080, containerHeight: 300, topInset: 116, bottomInset: 398),
+    totalDisplayCount: 3,
+    isUserDragging: false
+  )
+  #expect(command == nil)
+  #expect(core.mode == .anchoredToMessage)
+  #expect(core.spacerHeight == 172)
+  #expect(core.anchoredTargetOffset == 836)
+
+  // Keyboard dismisses back to 98: containerHeight 300 -> 600 restores spacer to 472.
+  let dismissCommand = core.handleGeometryChange(
+    geometry(offsetY: 836, contentHeight: 1080, containerHeight: 600, topInset: 116, bottomInset: 98),
+    totalDisplayCount: 3,
+    isUserDragging: false
+  )
+  #expect(dismissCommand == nil)
+  #expect(core.mode == .anchoredToMessage)
+  #expect(core.spacerHeight == 472)
+}
+
+@Test func syncLayout_keyboardGrowthExceedingSpacerClampsAtZeroAndStaysAnchored() {
+  var core = syncCoreAtEnd()
+  _ = core.handleContentChange(
+    rows: [row("u0", anchor: true), row("a0"), row("u1", anchor: true)],
+    rowGap: 16,
+    bottomContentPadding: 16
+  )
+  _ = core.resolveAnchorPlacement(rowContentMinY: 1016, contentHeight: 1450)
+  // spacer = 836 + 116 + 600 - 1450 = 102.
+  #expect(core.spacerHeight == 102)
+
+  // Keyboard rises 300pt: spacer clamps cleanly to 0, mode stays anchored.
+  let command = core.handleGeometryChange(
+    geometry(offsetY: 836, contentHeight: 1450, containerHeight: 300, topInset: 116, bottomInset: 398),
+    totalDisplayCount: 3,
+    isUserDragging: false
+  )
+  #expect(command == nil)
+  #expect(core.mode == .anchoredToMessage)
+  #expect(core.spacerHeight == 0)
+}
+
+@Test func syncLayout_userDragCancelsAnimatedAnchorAndPreservesSpacer() {
+  var core = syncCoreAtEnd()
+  let command = core.handleContentChange(
+    rows: [row("u0", anchor: true), row("a0"), row("u1", anchor: true)],
+    rowGap: 16,
+    bottomContentPadding: 16
+  )
+  #expect(command == .toAnchorRow(id: "u1", peek: K.previousItemPeek, animated: true))
+  _ = core.resolveAnchorPlacement(rowContentMinY: 1016, contentHeight: 1080)
+  #expect(core.spacerHeight == 472)
+
+  // User grabs the scroll view mid-glide.
+  core.userScrollIntent()
+  #expect(core.mode == .freeScrolling)
+  #expect(core.anchoredRowID == nil)
+  #expect(core.anchoredTargetOffset == nil)
+  #expect(core.spacerHeight == 472)
+
+  // Dragging across the real end while finger is still down keeps spacer intact.
+  _ = core.handleGeometryChange(
+    geometry(offsetY: 364, contentHeight: 1080, containerHeight: 600, topInset: 116, bottomInset: 98),
+    totalDisplayCount: 3,
+    isUserDragging: true
+  )
+  #expect(core.mode == .freeScrolling)
+  #expect(core.spacerHeight == 472)
+
+  // Once idle at the real end, follow re-arms and clears the spacer.
+  #expect(core.handleScrollPhase(.idle) == nil)
+  #expect(core.mode == .followingBottom)
+  #expect(core.spacerHeight == 0)
+}
+
+@Test func syncLayout_nonDragOffsetShiftDoesNotReleaseFollow() {
+  var core = syncCoreAtEnd()
+  // Even without a contentHeight change, isUserDragging == false never
+  // falsely drops .followingBottom into .freeScrolling.
+  let command = core.handleGeometryChange(
+    geometry(offsetY: 200, contentHeight: 1000, containerHeight: 600, topInset: 116, bottomInset: 98),
+    totalDisplayCount: 2,
+    isUserDragging: false
+  )
+  #expect(core.mode == .followingBottom)
+  #expect(command == .toEnd(animated: false))
+}
+
+@Test func syncLayout_prependEmitsPreserveRowOffsetAndComputesExactDelta() {
+  var core = ConversationScrollerCore(usesSynchronousLayout: true)
+  _ = core.handleAppear(rows: (60..<120).map { row("m\($0)") })
+  core.endMarkerContentMaxY = 5000
+  core.geometry = geometry(offsetY: -80, contentHeight: 5000, containerHeight: 600, topInset: 116, bottomInset: 98)
+  core.mode = .freeScrolling
+
+  let command = core.handleContentChange(
+    rows: (0..<120).map { row("m\($0)") },
+    rowGap: 16,
+    bottomContentPadding: 16
+  )
+  #expect(command == .preserveRowOffset(id: "m60"))
+
+  // m60 moved from content minY 16 -> 3216 (+3200pt). Preserving its exact
+  // sub-row viewport position shifts offsetY -80 -> 3120.
+  let adjusted = ConversationScrollerCore.adjustedOffsetForPrepend(
+    currentOffsetY: -80,
+    previousRowContentMinY: 16,
+    updatedRowContentMinY: 3216,
+    minOffsetY: -116
+  )
+  #expect(adjusted == 3120)
+  // Verify viewport minY is identical: (16 - (-80) - 116) == (3216 - 3120 - 116) == -20.
+  let beforeViewportMinY: CGFloat = 16 - (-80) - 116
+  let afterViewportMinY: CGFloat = 3216 - adjusted - 116
+  #expect(beforeViewportMinY == afterViewportMinY)
+}
