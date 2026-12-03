@@ -48,12 +48,17 @@ enum ConversationScrollMode: Equatable {
   case settlingJump      // a programmatic jump is animating; intent suppressed until it settles.
 }
 
-// A move the view should perform. `toEnd` and `toRowTop` are executed
-// layout-resolved via ScrollViewProxy; `toOffset` via ScrollPosition.
+// A move the view should perform. On macOS (SwiftUI), `toEnd` and `toRowTop`
+// are executed layout-resolved via ScrollViewProxy and `toOffset` via
+// ScrollPosition. On iOS (UIKit), `toAnchorRow` and `preserveRowOffset` let
+// the collection view resolve exact laid-out frames synchronously in a single
+// pass.
 enum ConversationScrollCommand: Equatable {
   case toEnd(animated: Bool)
   case toOffset(y: CGFloat)
   case toRowTop(id: String)
+  case toAnchorRow(id: String, peek: CGFloat, animated: Bool)
+  case preserveRowOffset(id: String)
 }
 
 // One transcript row as the core sees it: a stable id and whether it anchors
@@ -66,6 +71,11 @@ struct ConversationScrollRow: Equatable {
 struct ConversationScrollerCore {
   private typealias K = ConversationScrollerConstants
 
+  /// When true (iOS UIKit container), the view resolves exact row frames
+  /// synchronously in a single layout pass (`toAnchorRow`, `preserveRowOffset`)
+  /// instead of SwiftUI's estimate-then-correct flow.
+  var usesSynchronousLayout: Bool = false
+
   var mode: ConversationScrollMode = .followingBottom
   var spacerHeight: CGFloat = 0
   var geometry = ConversationScrollGeometry()
@@ -77,21 +87,28 @@ struct ConversationScrollerCore {
 
   // Content-space bottom of the end marker — the layout-true content bottom
   // (the marker sits after the rows and before the tail spacer, in the
-  // non-lazy outer stack, measured in a content-fixed coordinate space). The
-  // scroll view's contentSize is a lazy estimate and can be ~100pt off at
-  // rest, so at-end detection, anchor placement, and spacer math all measure
-  // against the marker instead. Content coordinates are scroll-invariant:
-  // this value changes only on real layout changes, so pairing it with any
-  // frame's offset always yields a coherent distance — the two measurement
-  // streams can never race each other. Crucially, `toEnd` scrolls to the same
-  // marker, so estimate error cancels out of "am I at the thing I scroll to".
+  // non-lazy outer stack, measured in a content-fixed coordinate space). On
+  // iOS UIKit, this equals the collection view's laid-out `contentSize.height`.
   var endMarkerContentMaxY: CGFloat = .greatestFiniteMagnitude
 
   // The offset the anchored turn is held at; the spacer is recomputed against it
   // as the reply streams so the turn holds still and the spacer shrinks 1:1.
-  private var anchoredTargetOffset: CGFloat?
+  private(set) var anchoredTargetOffset: CGFloat?
+
+  init(usesSynchronousLayout: Bool = false) {
+    self.usesSynchronousLayout = usesSynchronousLayout
+  }
 
   // MARK: - Derived
+
+  var minOffsetY: CGFloat {
+    -geometry.topInset
+  }
+
+  var realEndOffsetY: CGFloat {
+    guard endMarkerContentMaxY.isFinite else { return minOffsetY }
+    return max(minOffsetY, endMarkerContentMaxY - geometry.topInset - geometry.containerHeight)
+  }
 
   // The marker sits before the tail spacer, so the distance excludes the
   // spacer and a freshly anchored short turn still counts as at-end. Zero is
@@ -157,12 +174,36 @@ struct ConversationScrollerCore {
       return nil
     }
 
+    // Transcript cleared: reset any stale anchor, target, and tail spacer.
+    if rows.isEmpty {
+      handledAnchorIDs.removeAll()
+      anchoredRowID = nil
+      anchoredTargetOffset = nil
+      spacerHeight = 0
+      mode = .followingBottom
+      return nil
+    }
+
+    // Invalidate a disappeared anchor before command selection so combined
+    // updates (e.g. prepending history while deleting the anchored row) cannot
+    // return early with a stale anchor or tail spacer.
+    if let anchoredID = anchoredRowID, newIDs.contains(anchoredID) == false {
+      anchoredRowID = nil
+      anchoredTargetOffset = nil
+      spacerHeight = 0
+      if mode == .anchoredToMessage {
+        mode = .followingBottom
+      }
+    }
+
     // Prepended (older messages paged in): the prior first row is now deeper in
-    // the list. Keep it visually stable by re-pinning it to the top, and mark
-    // the newly shown history handled so it never anchors.
+    // the list. Keep it visually stable, and mark the newly shown history
+    // handled so it never anchors.
     if let previousFirst, let index = newIDs.firstIndex(of: previousFirst), index > 0 {
       handledAnchorIDs.formUnion(rows.filter(\.isAnchor).map(\.id))
-      return .toRowTop(id: previousFirst)
+      return usesSynchronousLayout
+        ? .preserveRowOffset(id: previousFirst)
+        : .toRowTop(id: previousFirst)
     }
 
     // Appended.
@@ -196,11 +237,16 @@ struct ConversationScrollerCore {
     return nil
   }
 
-  mutating func handleGeometryChange(_ next: ConversationScrollGeometry, totalDisplayCount: Int) -> ConversationScrollCommand? {
+  mutating func handleGeometryChange(
+    _ next: ConversationScrollGeometry,
+    totalDisplayCount: Int,
+    isUserDragging: Bool? = nil
+  ) -> ConversationScrollCommand? {
     let previous = geometry
     geometry = next
 
-    // Anchored: hold the turn and shrink the spacer as the reply grows below it.
+    // Anchored: hold the turn and shrink the spacer as the reply grows below it
+    // or as keyboard/bottom-inset growth shrinks `containerHeight`.
     if mode == .anchoredToMessage, let target = anchoredTargetOffset {
       updateSpacer(forTargetOffset: target)
       return nil
@@ -216,10 +262,9 @@ struct ConversationScrollerCore {
     // A pure-offset frame is a real scroll (or the landing of a command, which
     // is safe: an end pin lands at the end and never matches the release
     // condition). Anything else is layout churn — content growth, lazy row
-    // estimates settling, insets or the container changing. Only a real scroll
-    // releases follow; churn off the end re-pins. The pin is layout-resolved
-    // (toEnd), so it lands at the true end no matter how the estimates or
-    // insets are moving.
+    // estimates settling, insets or the container changing. When UIKit provides
+    // ground-truth `isUserDragging`, layout/inset shifts never falsely release
+    // follow even if offset changed without a matching size delta.
     let contentHeightChanged = abs(next.contentHeight - previous.contentHeight) > K.positionEpsilon
     let viewportChanged = abs(next.containerHeight - previous.containerHeight) > K.positionEpsilon
       || abs(next.topInset - previous.topInset) > K.positionEpsilon
@@ -228,7 +273,16 @@ struct ConversationScrollerCore {
     let offsetChanged = abs(next.offsetY - previous.offsetY) > K.positionEpsilon
 
     if mode == .followingBottom {
-      if layoutChanged {
+      if let isUserDragging {
+        if isUserDragging {
+          if offsetChanged, isAtEnd == false {
+            mode = .freeScrolling
+          }
+        } else if isAtEnd == false {
+          let animated = viewportChanged && contentHeightChanged == false
+          return .toEnd(animated: animated)
+        }
+      } else if layoutChanged {
         if isAtEnd == false {
           // Pure viewport churn — the composer growing/shrinking or the
           // keyboard toggling changes the insets/container without adding
@@ -247,8 +301,11 @@ struct ConversationScrollerCore {
 
     // Free-scrolling: being back at the end re-arms follow; nearing the top
     // loads an older page (once the previous page has landed in the rows).
+    // With synchronous UIKit layout, wait for `.idle` to re-arm so an upward
+    // flick starting within 8pt of the end is never pulled back to the bottom
+    // on the first deceleration frame.
     if mode == .freeScrolling {
-      if canRearmFollow {
+      if usesSynchronousLayout == false, canRearmFollow {
         rearmFollow()
       } else if isAtEnd == false, visibleCount <= knownRowIDs.count,
                 visibleCount < totalDisplayCount,
@@ -345,19 +402,51 @@ struct ConversationScrollerCore {
 
   // MARK: - Mode transitions
 
-  // Re-arm only within the edge threshold of the REAL end, where any leftover
-  // tail spacer extends below the fold and dropping it removes invisible
-  // scroll range with no visual change. Deeper in the spacer (a freshly
-  // anchored turn the reader just grabbed) isAtEnd is also true, but dropping
-  // the spacer there would clamp the offset and snap the view against the
-  // reader's finger — stay released until the reader returns to the real end.
+  // Re-arm only within the edge threshold of the reachable REAL end, where any
+  // leftover tail spacer extends below the fold and dropping it removes
+  // invisible scroll range with no visual change. Deeper in the spacer (a
+  // freshly anchored turn the reader just grabbed) isAtEnd is also true, but
+  // dropping the spacer there would clamp the offset and snap the view against
+  // the reader's finger — stay released until the reader returns to the real
+  // end. Using the clamped `realEndOffsetY` also lets a short transcript re-arm
+  // at its only resting offset after a bounce.
   private var canRearmFollow: Bool {
-    abs(distanceFromEnd) <= K.scrollEdgeThreshold
+    if usesSynchronousLayout {
+      guard endMarkerContentMaxY.isFinite else { return false }
+      return abs(realEndOffsetY - geometry.offsetY) <= K.scrollEdgeThreshold
+    }
+    return abs(distanceFromEnd) <= K.scrollEdgeThreshold
   }
 
   private mutating func rearmFollow() {
     spacerHeight = 0
     mode = .followingBottom
+  }
+
+  /// Resolves the exact target offset and tail spacer in a single synchronous
+  /// pass after UIKit has laid out the anchored row.
+  mutating func resolveAnchorPlacement(
+    rowContentMinY: CGFloat,
+    contentHeight: CGFloat,
+    peek: CGFloat = ConversationScrollerConstants.previousItemPeek
+  ) -> CGFloat? {
+    guard mode == .anchoredToMessage, anchoredRowID != nil else { return nil }
+    endMarkerContentMaxY = contentHeight
+    let target = max(minOffsetY, rowContentMinY - geometry.topInset - peek)
+    anchoredTargetOffset = target
+    updateSpacer(forTargetOffset: target)
+    return target
+  }
+
+  /// Computes the scroll offset that preserves a reference row's exact viewport
+  /// `minY` after prepending older messages above it.
+  static func adjustedOffsetForPrepend(
+    currentOffsetY: CGFloat,
+    previousRowContentMinY: CGFloat,
+    updatedRowContentMinY: CGFloat,
+    minOffsetY: CGFloat
+  ) -> CGFloat {
+    max(minOffsetY, currentOffsetY + (updatedRowContentMinY - previousRowContentMinY))
   }
 
   // MARK: - Anchoring
@@ -367,6 +456,13 @@ struct ConversationScrollerCore {
     rowGap: CGFloat,
     bottomContentPadding: CGFloat
   ) -> ConversationScrollCommand {
+    if usesSynchronousLayout {
+      anchoredRowID = id
+      anchoredTargetOffset = nil
+      mode = .anchoredToMessage
+      return .toAnchorRow(id: id, peek: K.previousItemPeek, animated: true)
+    }
+
     // First placement is an estimate: the new anchor lands one row gap below
     // the last row, which sits bottomContentPadding above the real content
     // bottom. The offset that puts content position C at the reading line is

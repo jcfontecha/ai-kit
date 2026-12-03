@@ -8,13 +8,17 @@ import Observation
 @MainActor
 @Observable
 final class ConversationScroller {
-  @ObservationIgnored var core = ConversationScrollerCore()
+  @ObservationIgnored var core: ConversationScrollerCore
 
   private(set) var spacerHeight: CGFloat = 0
   private(set) var isAtEnd: Bool = true
   private(set) var isFollowing: Bool = true
   private(set) var visibleCount: Int = ConversationScrollerConstants.messagePageSize
   private(set) var anchoredMessageID: String?
+
+  init(usesSynchronousLayout: Bool = false) {
+    self.core = ConversationScrollerCore(usesSynchronousLayout: usesSynchronousLayout)
+  }
 
   func appear(rows: [ConversationScrollRow]) -> ConversationScrollCommand? {
     let command = core.handleAppear(rows: rows)
@@ -36,10 +40,37 @@ final class ConversationScroller {
     return command
   }
 
-  func geometryChange(_ geometry: ConversationScrollGeometry, totalDisplayCount: Int) -> ConversationScrollCommand? {
-    let command = core.handleGeometryChange(geometry, totalDisplayCount: totalDisplayCount)
+  func geometryChange(
+    _ geometry: ConversationScrollGeometry,
+    totalDisplayCount: Int,
+    isUserDragging: Bool? = nil
+  ) -> ConversationScrollCommand? {
+    let command = core.handleGeometryChange(
+      geometry,
+      totalDisplayCount: totalDisplayCount,
+      isUserDragging: isUserDragging
+    )
     syncMirrors()
     return command
+  }
+
+  func resolveAnchorPlacement(
+    rowContentMinY: CGFloat,
+    contentHeight: CGFloat,
+    peek: CGFloat = ConversationScrollerConstants.previousItemPeek
+  ) -> CGFloat? {
+    let target = core.resolveAnchorPlacement(
+      rowContentMinY: rowContentMinY,
+      contentHeight: contentHeight,
+      peek: peek
+    )
+    syncMirrors()
+    return target
+  }
+
+  func userScrollIntent() {
+    core.userScrollIntent()
+    syncMirrors()
   }
 
   func anchorRowFrame(viewportTop: CGFloat) -> ConversationScrollCommand? {
