@@ -652,5 +652,141 @@ struct ConversationiOSScrollTests {
     let viewportMinY = try harness.viewportMinY(forRowAt: anchorIndex, in: cv)
     #expect(abs(viewportMinY - ConversationScrollerConstants.previousItemPeek) <= 1.5)
   }
+
+  // 14. Full-bleed `.chatComposer` (`.safeAreaBar`) in NavigationStack and Sheet never double-counts bottom inset.
+  @Test func chatComposerSafeAreaBar_fullBleedAndKeyboardResizeNeverDoubleCountsInset() throws {
+    func findAll<T: UIView>(_ type: T.Type, in root: UIView) -> [T] {
+      var out: [T] = []
+      if let v = root as? T { out.append(v) }
+      for sub in root.subviews { out.append(contentsOf: findAll(type, in: sub)) }
+      return out
+    }
+
+    func pump(_ seconds: TimeInterval = 0.25) {
+      RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+
+    let model = ChatComposerHarnessModel(messages: makeTranscript(count: 20))
+    let hc = UIHostingController(rootView: ChatComposerHarnessStackView(model: model))
+    window.rootViewController = hc
+    window.makeKeyAndVisible()
+    defer {
+      hc.dismiss(animated: false)
+      window.endEditing(true)
+      window.isHidden = true
+      window.rootViewController = nil
+      pump(0.1)
+    }
+
+    pump(0.4)
+
+    func assertLastRowPinnedRightAboveComposer(fileID: String = #fileID, filePath: String = #filePath, line: Int = #line, column: Int = #column) throws {
+      let cv = try #require(findAll(UICollectionView.self, in: window).last)
+      let composerTextView = try #require(findAll(UITextView.self, in: window).last)
+      let cvWinFrame = cv.convert(cv.bounds, to: window)
+      let composerWinFrame = composerTextView.convert(composerTextView.bounds, to: window)
+      let lastIndex = IndexPath(item: cv.numberOfItems(inSection: 0) - 1, section: 0)
+      let lastAttr = try #require(cv.layoutAttributesForItem(at: lastIndex))
+      let lastWinMaxY = cv.convert(CGPoint(x: 0, y: lastAttr.frame.maxY), to: window).y
+      let gapToComposer = composerWinFrame.minY - lastWinMaxY
+
+      // Content must extend full-bleed underneath the composer bar.
+      #expect(cvWinFrame.maxY >= composerWinFrame.maxY - 2.0, sourceLocation: SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column))
+      // Bottom inset must match only the actual overlap below the composer top
+      // inside `cvWinFrame` (never double-counting a region outside `cvWinFrame`).
+      let expectedOverlap = max(0, cvWinFrame.maxY - composerWinFrame.minY)
+      #expect(cv.adjustedContentInset.bottom <= expectedOverlap + 60.0, "Bottom inset \(cv.adjustedContentInset.bottom) exceeded actual overlap \(expectedOverlap)", sourceLocation: SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column))
+      // Last row must rest right above the composer (extraBottomPadding + bar padding),
+      // never pushed hundreds of points up behind the navigation bar.
+      #expect(gapToComposer >= 8.0 && gapToComposer <= 90.0, "Expected last row right above composer, got gap=\(gapToComposer)pt, adjustedBottom=\(cv.adjustedContentInset.bottom)", sourceLocation: SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column))
+    }
+
+    // 1) Full-screen NavigationStack + .chatComposer at rest.
+    try assertLastRowPinnedRightAboveComposer()
+
+    // 2a) Safe-area keyboard inset (328pt) on hosting controller while CV extends full height.
+    hc.additionalSafeAreaInsets.bottom = 328
+    pump(0.4)
+    try assertLastRowPinnedRightAboveComposer()
+    hc.additionalSafeAreaInsets.bottom = 0
+    pump(0.4)
+    try assertLastRowPinnedRightAboveComposer()
+
+    // 2b) Viewport shrinks by 328pt above keyboard while .safeAreaBar rides the bottom edge.
+    model.simulatedKeyboardHeight = 328
+    pump(0.4)
+    try assertLastRowPinnedRightAboveComposer()
+    model.simulatedKeyboardHeight = 0
+    pump(0.4)
+    try assertLastRowPinnedRightAboveComposer()
+
+    // 3) Resizable UISheetPresentationController (.medium/.large) + NavigationStack + .chatComposer.
+    let sheetModel = ChatComposerHarnessModel(messages: makeTranscript(count: 20))
+    let sheetVC = UIHostingController(rootView: ChatComposerHarnessStackView(model: sheetModel))
+    if let sheet = sheetVC.sheetPresentationController {
+      sheet.detents = [.medium(), .large()]
+      sheet.selectedDetentIdentifier = .medium
+    }
+    hc.present(sheetVC, animated: false)
+    pump(0.5)
+    try assertLastRowPinnedRightAboveComposer()
+
+    // 4a) Sheet expands to `.large` with 328pt bottom safe area inset.
+    sheetVC.sheetPresentationController?.selectedDetentIdentifier = .large
+    sheetVC.additionalSafeAreaInsets.bottom = 328
+    pump(0.5)
+    try assertLastRowPinnedRightAboveComposer()
+
+    // 4b) Sheet at `.large` shrunk above 328pt keyboard.
+    sheetVC.additionalSafeAreaInsets.bottom = 0
+    sheetModel.simulatedKeyboardHeight = 328
+    pump(0.5)
+    try assertLastRowPinnedRightAboveComposer()
+
+    hc.dismiss(animated: false)
+    pump(0.2)
+  }
+}
+
+@MainActor
+@Observable
+private final class ChatComposerHarnessModel {
+  var messages: [ChatMessage]
+  var text: String = ""
+  var simulatedKeyboardHeight: CGFloat = 0
+
+  init(messages: [ChatMessage]) {
+    self.messages = messages
+  }
+}
+
+private struct ChatComposerHarnessStackView: View {
+  @Bindable var model: ChatComposerHarnessModel
+
+  var body: some View {
+    VStack(spacing: 0) {
+      NavigationStack {
+        Conversation(messages: model.messages, status: .ready)
+          .chatComposer(
+            text: $model.text,
+            status: .ready,
+            showsScrollToLatestButton: true,
+            onSend: { _ in },
+            onStop: {}
+          )
+          .navigationTitle("Chat")
+          .navigationBarTitleDisplayMode(.inline)
+      }
+      if model.simulatedKeyboardHeight > 0 {
+        Color.clear
+          .frame(height: model.simulatedKeyboardHeight)
+          .ignoresSafeArea(.container, edges: .bottom)
+      }
+    }
+  }
 }
 #endif

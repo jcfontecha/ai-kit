@@ -11,8 +11,7 @@ struct ConversationCollectionView<MessageView: View>: UIViewControllerRepresenta
   let theme: ChatTheme
   let topOverlayHeight: CGFloat
   let bottomOverlayHeight: CGFloat
-  let hostSafeAreaTop: CGFloat
-  let hostSafeAreaBottom: CGFloat
+  let safeAreaGlobalFrame: CGRect
   let showsScrollButton: Bool
   let scrollToLatestRequest: Int
   let messageView: (ChatMessage) -> MessageView
@@ -29,8 +28,7 @@ struct ConversationCollectionView<MessageView: View>: UIViewControllerRepresenta
       spacing: theme.spacing,
       topOverlayHeight: topOverlayHeight,
       bottomOverlayHeight: bottomOverlayHeight,
-      hostSafeAreaTop: hostSafeAreaTop,
-      hostSafeAreaBottom: hostSafeAreaBottom,
+      safeAreaGlobalFrame: safeAreaGlobalFrame,
       showsScrollButton: showsScrollButton,
       scrollToLatestRequest: scrollToLatestRequest,
       environment: context.environment,
@@ -50,8 +48,7 @@ struct ConversationCollectionView<MessageView: View>: UIViewControllerRepresenta
       spacing: theme.spacing,
       topOverlayHeight: topOverlayHeight,
       bottomOverlayHeight: bottomOverlayHeight,
-      hostSafeAreaTop: hostSafeAreaTop,
-      hostSafeAreaBottom: hostSafeAreaBottom,
+      safeAreaGlobalFrame: safeAreaGlobalFrame,
       showsScrollButton: showsScrollButton,
       scrollToLatestRequest: scrollToLatestRequest,
       environment: context.environment,
@@ -112,8 +109,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
   private var spacing: ChatTheme.Spacing
   private var topOverlayHeight: CGFloat = 0
   private var bottomOverlayHeight: CGFloat = 0
-  private var hostSafeAreaTop: CGFloat = 0
-  private var hostSafeAreaBottom: CGFloat = 0
+  private var safeAreaGlobalFrame: CGRect = .zero
   private var showsScrollButton: Bool = false
   private var lastScrollToLatestRequest: Int = 0
   private var totalDisplayCount: Int = 0
@@ -225,6 +221,11 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     _ = dataSource
   }
 
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    reconcileLayoutState(force: safeAreaGlobalFrame.height > 0)
+  }
+
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     reconcileLayoutState()
@@ -244,8 +245,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     spacing: ChatTheme.Spacing,
     topOverlayHeight: CGFloat,
     bottomOverlayHeight: CGFloat,
-    hostSafeAreaTop: CGFloat,
-    hostSafeAreaBottom: CGFloat,
+    safeAreaGlobalFrame: CGRect,
     showsScrollButton: Bool,
     scrollToLatestRequest: Int,
     environment: EnvironmentValues,
@@ -275,12 +275,12 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
 
     let insetsChanged = self.topOverlayHeight != topOverlayHeight
       || self.bottomOverlayHeight != bottomOverlayHeight
-      || abs(self.hostSafeAreaTop - hostSafeAreaTop) > ConversationScrollerConstants.positionEpsilon
-      || abs(self.hostSafeAreaBottom - hostSafeAreaBottom) > ConversationScrollerConstants.positionEpsilon
+      || abs(self.safeAreaGlobalFrame.minY - safeAreaGlobalFrame.minY) > ConversationScrollerConstants.positionEpsilon
+      || abs(self.safeAreaGlobalFrame.maxY - safeAreaGlobalFrame.maxY) > ConversationScrollerConstants.positionEpsilon
+      || abs(self.safeAreaGlobalFrame.width - safeAreaGlobalFrame.width) > ConversationScrollerConstants.positionEpsilon
     self.topOverlayHeight = topOverlayHeight
     self.bottomOverlayHeight = bottomOverlayHeight
-    self.hostSafeAreaTop = hostSafeAreaTop
-    self.hostSafeAreaBottom = hostSafeAreaBottom
+    self.safeAreaGlobalFrame = safeAreaGlobalFrame
     if insetsChanged {
       applyContentInsetsFromCore()
     }
@@ -409,19 +409,39 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
   }
 
   /// SwiftUI safe-area bars (`.safeAreaBar(edge: .bottom)` / `.safeAreaInset`)
-  /// contribute to the host `ZStack`'s `safeAreaInsets` without always flowing
-  /// into `UIViewController.safeAreaInsets` when the collection view extends
-  /// full-bleed underneath them. Compute only the non-overlapping delta so we
-  /// reserve the composer bar cleanly without ever double-counting UIKit's own
-  /// safe area.
+  /// do not always flow into `UIViewController.safeAreaInsets` when the
+  /// collection view extends full-bleed underneath them. Converting the
+  /// safe-area probe's global frame into `view.bounds` computes the exact
+  /// top/bottom overlap against `view`'s real bounds (including sheet scale
+  /// transforms) and never double-counts keyboard height when `view` already
+  /// ends above the keyboard.
+  private var safeAreaFrameInView: CGRect? {
+    guard view.window != nil,
+          view.bounds.width > 0,
+          view.bounds.height > 0,
+          safeAreaGlobalFrame.width > 0,
+          safeAreaGlobalFrame.height > 0 else {
+      return nil
+    }
+    let converted = view.convert(safeAreaGlobalFrame, from: nil)
+    guard converted.minY < view.bounds.maxY, converted.maxY > view.bounds.minY else {
+      return nil
+    }
+    return converted
+  }
+
   private var swiftUISafeAreaBarExtraTop: CGFloat {
+    guard let safeInView = safeAreaFrameInView else { return 0 }
+    let occludedTop = max(0, safeInView.minY - view.bounds.minY)
     let uiKitSystemTop = max(0, collectionView.adjustedContentInset.top - collectionView.contentInset.top)
-    return max(0, hostSafeAreaTop - uiKitSystemTop)
+    return max(0, occludedTop - uiKitSystemTop)
   }
 
   private var swiftUISafeAreaBarExtraBottom: CGFloat {
+    guard let safeInView = safeAreaFrameInView else { return 0 }
+    let occludedBottom = max(0, view.bounds.maxY - safeInView.maxY)
     let uiKitSystemBottom = max(0, collectionView.adjustedContentInset.bottom - collectionView.contentInset.bottom)
-    return max(0, hostSafeAreaBottom - uiKitSystemBottom)
+    return max(0, occludedBottom - uiKitSystemBottom)
   }
 
   private var baseContentTopInset: CGFloat {
