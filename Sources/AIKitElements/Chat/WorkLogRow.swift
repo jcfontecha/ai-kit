@@ -296,40 +296,34 @@ struct TurnWorkFoldView<Content: View>: View {
   let label: String
   @ViewBuilder let content: () -> Content
 
-  @Environment(\.displayScale) private var displayScale
   @State private var isExpanded = false
 
   var body: some View {
-    let hairline = max(1 / max(displayScale, 1), 0.5)
-
-    VStack(alignment: .leading, spacing: 0) {
-      DisclosureGroup(isExpanded: $isExpanded) {
-        content()
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.top, 8)
-      } label: {
-        Text(label)
-          .font(.body)
-          .monospacedDigit()
-          .foregroundStyle(.secondary)
-      }
-      .disclosureGroupStyle(FlatWorkDisclosureStyle(inlineChevron: true))
-
-      Rectangle()
-        .fill(Color.primary.opacity(0.10))
-        .frame(height: hairline)
-        .padding(.top, 8)
+    DisclosureGroup(isExpanded: $isExpanded) {
+      content()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 10)
+    } label: {
+      Text(label)
+        .font(.body)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
     }
+    .disclosureGroupStyle(FlatWorkDisclosureStyle(inlineChevron: true, showsHeaderDivider: true))
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
 private struct FlatWorkDisclosureStyle: DisclosureGroupStyle {
   let inlineChevron: Bool
+  var showsHeaderDivider: Bool = false
 
+  @Environment(\.displayScale) private var displayScale
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func makeBody(configuration: Configuration) -> some View {
+    let hairline = max(1 / max(displayScale, 1), 0.5)
+
     VStack(alignment: .leading, spacing: 0) {
       Button {
         // Keep the disclosure toggle transaction un-animated at the outer VStack level so
@@ -359,6 +353,13 @@ private struct FlatWorkDisclosureStyle: DisclosureGroupStyle {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+
+      if showsHeaderDivider {
+        Rectangle()
+          .fill(Color.primary.opacity(0.10))
+          .frame(height: hairline)
+          .padding(.top, 8)
+      }
 
       SmoothDisclosureReveal(isExpanded: configuration.isExpanded) {
         configuration.content
