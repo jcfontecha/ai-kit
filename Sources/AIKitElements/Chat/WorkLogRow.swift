@@ -353,6 +353,7 @@ private struct FlatWorkDisclosureStyle: DisclosureGroupStyle {
             .foregroundStyle(.tertiary)
             .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
             .animation(reduceMotion ? .none : .smooth(duration: 0.22), value: configuration.isExpanded)
+            .accessibilityHidden(true)
           if inlineChevron {
             Spacer(minLength: 0)
           }
@@ -361,6 +362,7 @@ private struct FlatWorkDisclosureStyle: DisclosureGroupStyle {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+      .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
 
       if showsHeaderDivider {
         Rectangle()
