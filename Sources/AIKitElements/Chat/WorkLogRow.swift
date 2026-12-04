@@ -123,9 +123,17 @@ struct WorkLogRow<DetailContent: View>: View {
         }
         .disclosureGroupStyle(FlatWorkDisclosureStyle(inlineChevron: false))
       } else {
-        headerLine
-          .accessibilityElement(children: .combine)
-          .accessibilityLabel(resolvedAccessibilityLabel)
+        VStack(alignment: .leading, spacing: 0) {
+          headerLine
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(resolvedAccessibilityLabel)
+
+          if isExpanded {
+            detailContent()
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.top, 6)
+          }
+        }
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
