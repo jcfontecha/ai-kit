@@ -13,6 +13,7 @@ import UniformTypeIdentifiers
 public struct PromptInputPhotosButton: View {
   let title: String
   let systemImage: String
+  let customImage: Image?
   let maxSelectionCount: Int
   let onPick: ([PlatformImage]) -> Void
 
@@ -27,17 +28,45 @@ public struct PromptInputPhotosButton: View {
   ) {
     self.title = title
     self.systemImage = systemImage
+    self.customImage = nil
     self.maxSelectionCount = maxSelectionCount
     self.onPick = onPick
   }
 
+  public init(
+    _ title: String = "Photos",
+    image: Image,
+    maxSelectionCount: Int = 10,
+    onPick: @escaping ([PlatformImage]) -> Void
+  ) {
+    self.title = title
+    self.systemImage = "photo.on.rectangle"
+    self.customImage = image
+    self.maxSelectionCount = maxSelectionCount
+    self.onPick = onPick
+  }
+
+  private var label: some View {
+    Label {
+      Text(title)
+    } icon: {
+      if let customImage {
+        customImage
+      } else {
+        Image(systemName: systemImage)
+      }
+    }
+  }
+
   public var body: some View {
     #if os(macOS)
-    Button(title, systemImage: systemImage, action: openPanel)
+    Button(action: openPanel) { label }
     #else
     if let menuActions {
-      Button(title, systemImage: systemImage) {
+      Button {
         menuActions.showPhotos(.init(maxSelectionCount: maxSelectionCount, onPick: onPick))
+      } label: {
+        label
       }
     } else {
       PhotosPicker(
@@ -46,7 +75,15 @@ public struct PromptInputPhotosButton: View {
         selectionBehavior: .ordered,
         matching: .images
       ) {
-        Label(title, systemImage: systemImage)
+        Label {
+          Text(title)
+        } icon: {
+          if let customImage {
+            customImage
+          } else {
+            Image(systemName: systemImage)
+          }
+        }
       }
       .onChange(of: fallbackSelection) { _, items in
         guard items.isEmpty == false else { return }

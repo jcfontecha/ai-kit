@@ -400,6 +400,7 @@ public struct PromptInputField: View {
   @Environment(\.chatTheme) private var chatTheme
   @Environment(\.promptInputAddMenu) private var addMenu
   @Environment(\.promptInputModelPicker) private var modelPicker
+  @Environment(\.promptInputCustomHeader) private var customHeader
 
   private let controlSize: CGFloat = 30
   private let controlIconSize: CGFloat = 16
@@ -443,7 +444,7 @@ public struct PromptInputField: View {
 
   public var body: some View {
     PromptInputLayout(isExpanded: isExpanded, fillsHeight: isFullScreen) {
-      if editing != nil || attachments.isEmpty == false {
+      if editing != nil || attachments.isEmpty == false || customHeader.isPresent {
         header
           .disabled(isBusy)
           .layoutValue(key: PromptInputSlotKey.self, value: .header)
@@ -520,7 +521,7 @@ public struct PromptInputField: View {
 
   /// Collapsed is the resting pill: nothing typed, nothing attached, nothing being edited, not focused.
   private var isExpanded: Bool {
-    isFocused || isFullScreen || text.isEmpty == false || attachments.isEmpty == false || editing != nil
+    isFocused || isFullScreen || text.isEmpty == false || attachments.isEmpty == false || customHeader.isPresent || editing != nil
   }
 
   private var isBusy: Bool {
@@ -544,7 +545,7 @@ public struct PromptInputField: View {
   }
 
   private var sendEnabled: Bool {
-    text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false || attachments.isEmpty == false
+    text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false || attachments.isEmpty == false || customHeader.isPresent
   }
 
   // MARK: Header
@@ -553,6 +554,9 @@ public struct PromptInputField: View {
     VStack(alignment: .leading, spacing: 10) {
       if let editing {
         editingRow(editing)
+      }
+      if let headerView = customHeader.view, customHeader.isPresent {
+        headerView
       }
       if attachments.isEmpty == false {
         attachmentsRow
@@ -1125,7 +1129,38 @@ public struct PromptInput: View {
   }
 }
 
+/// Custom header content (such as host-defined attachment chips) placed above the text field
+/// inside `StandardPromptInputStyle`. When `isPresent` is `true`, the composer stays open and
+/// allows sending even before text is typed.
+struct PromptInputCustomHeaderStore: @unchecked Sendable {
+  var isPresent: Bool = false
+  var view: AnyView?
+}
+
+private struct PromptInputCustomHeaderKey: EnvironmentKey {
+  static let defaultValue = PromptInputCustomHeaderStore()
+}
+
+extension EnvironmentValues {
+  var promptInputCustomHeader: PromptInputCustomHeaderStore {
+    get { self[PromptInputCustomHeaderKey.self] }
+    set { self[PromptInputCustomHeaderKey.self] = newValue }
+  }
+}
+
 public extension View {
+  /// Places custom header content (e.g., host attachment chips) above the composer text field
+  /// inside `PromptInput`. Passing `isPresent: true` opens the composer and enables sending.
+  func promptInputHeader<Header: View>(
+    isPresent: Bool,
+    @ViewBuilder _ content: () -> Header
+  ) -> some View {
+    environment(
+      \.promptInputCustomHeader,
+      PromptInputCustomHeaderStore(isPresent: isPresent, view: isPresent ? AnyView(content()) : nil)
+    )
+  }
+
   func chatComposer(
     text: Binding<String>,
     status: ChatStatus,

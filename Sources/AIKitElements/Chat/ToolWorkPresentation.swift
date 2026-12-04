@@ -64,6 +64,10 @@ public struct ToolWorkSummary: Hashable, Sendable {
 /// Returning `nil` falls back to the built-in heuristic presentation.
 public typealias ToolSummaryProvider = @Sendable (_ tool: ChatToolPart, _ statusStrings: ToolStatusStrings?) -> ToolWorkSummary?
 
+/// Optional host hook to customize how a collapsed work-log group is summarized (label and icon)
+/// for non-coding domains. Returning `nil` falls back to ``ToolWorkPresentation/summarizeGroup``.
+public typealias WorkGroupSummaryProvider = @Sendable (_ items: [WorkLogItem]) -> WorkGroupSummary?
+
 /// Single item inside a collapsible work-log group (either a tool call or a folded reasoning trace).
 public enum WorkLogItem: Identifiable, Sendable, Equatable {
   case tool(ChatToolPart)

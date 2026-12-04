@@ -19,6 +19,7 @@ struct ToolGroupPartView: View {
   let reasoningTextView: (String) -> AnyView
 
   @Environment(\.assistantMessageToolSummaryProvider) private var summaryProvider
+  @Environment(\.assistantMessageWorkGroupSummaryProvider) private var groupSummaryProvider
 
   @State private var isExpanded = false
   @State private var showTopFade = false
@@ -49,7 +50,7 @@ struct ToolGroupPartView: View {
   }
 
   private var compactBody: some View {
-    let groupSummary = ToolWorkPresentation.summarizeGroup(
+    let groupSummary = groupSummaryProvider?(items) ?? ToolWorkPresentation.summarizeGroup(
       items: items,
       toolStatusStrings: toolStatusStrings,
       defaultStatusStrings: defaultStatusStrings,
