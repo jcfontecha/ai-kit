@@ -187,6 +187,18 @@ private struct ToolSummaryProviderStore: @unchecked Sendable {
   var value: ToolSummaryProvider?
 }
 
+private struct WorkGroupSummaryProviderStore: @unchecked Sendable {
+  var value: WorkGroupSummaryProvider?
+}
+
+/// Optional host hook mapping a work-log icon name to a custom `Image` (for example, an app's
+/// own asset catalog glyphs). Returning `nil` falls back to `Image(systemName:)`.
+public typealias ToolIconResolver = @Sendable (_ iconName: String) -> Image?
+
+private struct ToolIconResolverStore: @unchecked Sendable {
+  var value: ToolIconResolver?
+}
+
 /// Distinguishes "unset in environment" (inherit `chatTheme.tool.defaultGrouping`)
 /// from an explicit `.assistantMessageToolGrouping(nil)` override.
 private enum ToolGroupingOverride: Sendable {
@@ -248,6 +260,14 @@ private struct AssistantMessageToolGroupHeaderRendererKey: EnvironmentKey {
 
 private struct AssistantMessageToolSummaryProviderKey: EnvironmentKey {
   static let defaultValue = ToolSummaryProviderStore(value: nil)
+}
+
+private struct AssistantMessageWorkGroupSummaryProviderKey: EnvironmentKey {
+  static let defaultValue = WorkGroupSummaryProviderStore(value: nil)
+}
+
+private struct AssistantMessageToolIconResolverKey: EnvironmentKey {
+  static let defaultValue = ToolIconResolverStore(value: nil)
 }
 
 extension EnvironmentValues {
@@ -319,6 +339,16 @@ extension EnvironmentValues {
   var assistantMessageToolSummaryProvider: ToolSummaryProvider? {
     get { self[AssistantMessageToolSummaryProviderKey.self].value }
     set { self[AssistantMessageToolSummaryProviderKey.self] = .init(value: newValue) }
+  }
+
+  var assistantMessageWorkGroupSummaryProvider: WorkGroupSummaryProvider? {
+    get { self[AssistantMessageWorkGroupSummaryProviderKey.self].value }
+    set { self[AssistantMessageWorkGroupSummaryProviderKey.self] = .init(value: newValue) }
+  }
+
+  var assistantMessageToolIconResolver: ToolIconResolver? {
+    get { self[AssistantMessageToolIconResolverKey.self].value }
+    set { self[AssistantMessageToolIconResolverKey.self] = .init(value: newValue) }
   }
 }
 
@@ -454,6 +484,20 @@ public extension View {
     assistantMessageReasoningHeaderRenderer { isStreaming, duration in
       AnyView(renderer(isStreaming, duration))
     }
+  }
+
+  /// Resolves a work-log icon name to a custom `Image` (for example, bundled vector glyphs).
+  /// Returning `nil` falls back to `Image(systemName:)`.
+  func assistantMessageToolIconResolver(_ resolver: @escaping ToolIconResolver) -> some View {
+    environment(\.assistantMessageToolIconResolver, resolver)
+  }
+
+  /// Overrides how collapsed work-log groups are summarized (for example, domain-specific nouns
+  /// like "Read 2 routines, searched 3 times"). Returning `nil` falls back to AIKit's default.
+  func assistantMessageWorkGroupSummaryProvider(
+    _ provider: @escaping WorkGroupSummaryProvider
+  ) -> some View {
+    environment(\.assistantMessageWorkGroupSummaryProvider, provider)
   }
 }
 

@@ -27,6 +27,7 @@ struct WorkLogRow<DetailContent: View>: View {
 
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.assistantMessageToolIconResolver) private var iconResolver
 
   @State private var displayedHeader: HeaderSnapshot
 
@@ -179,7 +180,7 @@ struct WorkLogRow<DetailContent: View>: View {
 
   private func headerContent(for snapshot: HeaderSnapshot) -> some View {
     HStack(spacing: 6) {
-      (customIcon ?? Image(systemName: snapshot.iconName))
+      (customIcon ?? iconResolver?(snapshot.iconName) ?? Image(systemName: snapshot.iconName))
         .font(.system(size: 15, weight: .medium))
         .foregroundStyle(snapshot.isError ? Color.red : Color.secondary.opacity(0.85))
         .frame(width: 20, alignment: .center)
