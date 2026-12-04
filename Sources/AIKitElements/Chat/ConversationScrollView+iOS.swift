@@ -57,6 +57,75 @@ struct ConversationCollectionView<MessageView: View>: UIViewControllerRepresenta
   }
 }
 
+/// Self-sizing cell that anchors its `UIHostingController` view to the top edge at its
+/// true intrinsic height (with a lower-priority bottom constraint) so expanding or collapsing
+/// SwiftUI disclosures never gets vertically centered by `UIHostingContentView` during
+/// `UICollectionView` height transitions.
+@MainActor
+private final class ConversationMessageCell: UICollectionViewCell {
+  private var hostingController: UIHostingController<AnyView>?
+  private weak var hostParent: UIViewController?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
+    contentView.backgroundColor = .clear
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  func configure(rootView: AnyView, parent: UIViewController) {
+    if let hostingController {
+      if hostParent !== parent {
+        hostingController.willMove(toParent: nil)
+        hostingController.removeFromParent()
+        parent.addChild(hostingController)
+        hostingController.didMove(toParent: parent)
+        hostParent = parent
+      }
+      hostingController.rootView = rootView
+      return
+    }
+
+    let controller = UIHostingController(rootView: rootView)
+    controller.sizingOptions = .intrinsicContentSize
+    controller.safeAreaRegions = []
+    controller.view.backgroundColor = .clear
+    controller.view.translatesAutoresizingMaskIntoConstraints = false
+    controller.view.setContentHuggingPriority(.required, for: .vertical)
+    controller.view.setContentCompressionResistancePriority(.required, for: .vertical)
+
+    parent.addChild(controller)
+    contentView.addSubview(controller.view)
+    controller.didMove(toParent: parent)
+
+    let bottomConstraint = controller.view.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+    bottomConstraint.priority = UILayoutPriority(999)
+
+    NSLayoutConstraint.activate([
+      controller.view.topAnchor.constraint(equalTo: contentView.topAnchor),
+      controller.view.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+      controller.view.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+      bottomConstraint,
+    ])
+
+    self.hostingController = controller
+    self.hostParent = parent
+  }
+
+  func detachIfNeeded() {
+    guard let hostingController else { return }
+    hostingController.willMove(toParent: nil)
+    hostingController.view.removeFromSuperview()
+    hostingController.removeFromParent()
+    self.hostingController = nil
+    self.hostParent = nil
+  }
+}
+
 private final class ConversationIntrinsicCollectionView: UICollectionView {
   var onDidLayoutSubviews: (@MainActor () -> Void)?
   var onAccessibilityScrollSucceeded: (@MainActor (CGFloat, CGFloat) -> Void)?
@@ -155,27 +224,24 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
   }()
 
   private lazy var dataSource: UICollectionViewDiffableDataSource<Section, String> = {
-    let registration = UICollectionView.CellRegistration<UICollectionViewCell, String> { [weak self] cell, _, messageID in
+    let registration = UICollectionView.CellRegistration<ConversationMessageCell, String> { [weak self] cell, _, messageID in
       guard let self,
             let message = self.messagesByID[messageID],
             let builder = self.messageView else {
         return
       }
       let capturedEnvironment = self.hostEnvironment
-      cell.backgroundConfiguration = .clear()
-      cell.contentConfiguration = UIHostingConfiguration {
+      let rootView = AnyView(
         builder(message)
           .id(message.id)
-          .frame(maxWidth: .infinity, alignment: .leading)
+          .frame(maxWidth: .infinity, alignment: .topLeading)
           .transformEnvironment(\.self) { target in
             if let capturedEnvironment {
               target = capturedEnvironment
             }
           }
-      }
-      .margins(.all, 0)
-      .minSize(width: 0, height: 0)
-      .background(.clear)
+      )
+      cell.configure(rootView: rootView, parent: self)
     }
 
     return UICollectionViewDiffableDataSource<Section, String>(

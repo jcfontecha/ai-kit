@@ -84,6 +84,12 @@ public struct ToolGrouping: Sendable {
   /// work-log group (matching T3 Code) rather than splitting it.
   public var includesReasoning: Bool
 
+  /// When `true`, once a turn completes (no streaming parts or pending approvals),
+  /// folds all intermediate work—tool calls, reasoning, and mid-turn commentary—behind
+  /// a single T3 Code–style `Worked for …` header above a divider, leaving only the
+  /// final response visible.
+  public var foldsCompletedTurn: Bool
+
   /// Returns `true` when an adjacent pair of tool calls belongs in the same group.
   /// Only consecutive tool calls (optionally separated by reasoning when `includesReasoning`
   /// is `true`) are compared.
@@ -92,10 +98,12 @@ public struct ToolGrouping: Sendable {
   public init(
     minimumCount: Int = 2,
     includesReasoning: Bool = false,
+    foldsCompletedTurn: Bool = false,
     canGroup: @escaping @Sendable (_ previous: ChatToolPart, _ next: ChatToolPart) -> Bool
   ) {
     self.minimumCount = max(2, minimumCount)
     self.includesReasoning = includesReasoning
+    self.foldsCompletedTurn = foldsCompletedTurn
     self.canGroup = canGroup
   }
 
@@ -108,6 +116,17 @@ public struct ToolGrouping: Sendable {
   /// interleaved reasoning traces into a single expandable summary row, while always
   /// preserving mid-turn Markdown prose and pending approval requests outside the fold.
   public static let workLog = ToolGrouping(minimumCount: 2, includesReasoning: true) { _, _ in
+    true
+  }
+
+  /// T3 Code–style turn folding: streams live work compactly, then once the turn finishes
+  /// collapses all intermediate work, reasoning, and commentary into a single `Worked for …`
+  /// disclosure above a hairline divider, leaving only the final response visible.
+  public static let turnFold = ToolGrouping(
+    minimumCount: 2,
+    includesReasoning: true,
+    foldsCompletedTurn: true
+  ) { _, _ in
     true
   }
 }
@@ -486,6 +505,7 @@ private struct AssistantMessageToolStatusStringsModifier: ViewModifier {
 public struct AssistantMessage: View {
   public var messageID: String?
   public var parts: [ChatMessagePart]
+  public var workDuration: TimeInterval?
 
   @Environment(\.assistantMessageShowsReasoning) private var environmentShowsReasoning
   @Environment(\.assistantMessageToolRenderers) private var environmentToolRenderers
@@ -504,12 +524,17 @@ public struct AssistantMessage: View {
   @Environment(\.assistantMessageOnRegenerate) private var environmentOnRegenerate
   @Environment(\.chatTheme) private var chatTheme
 
+  @State private var workStartTime: Date?
+  @State private var measuredWorkDuration: TimeInterval?
+
   public init(
     messageID: String? = nil,
-    parts: [ChatMessagePart]
+    parts: [ChatMessagePart],
+    workDuration: TimeInterval? = nil
   ) {
     self.messageID = messageID
     self.parts = parts
+    self.workDuration = workDuration
   }
 
   private var resolvedToolGrouping: (grouping: ToolGrouping?, isAutomatic: Bool) {
@@ -533,6 +558,10 @@ public struct AssistantMessage: View {
     let resolvedOnRegenerate = environmentOnRegenerate
     let groupingConfig = resolvedToolGrouping
     let excludedTools: Set<String> = groupingConfig.isAutomatic ? Set(resolvedToolRenderers.keys) : []
+    let isActivelyWorking = AssistantPartGrouper.hasActiveWork(parts)
+    let resolvedWorkDuration = workDuration
+      ?? measuredWorkDuration
+      ?? AssistantMeasuredDurationCache.duration(for: messageID)
     let grouped = AssistantPartGrouper.group(
       parts,
       grouping: groupingConfig.grouping,
@@ -540,28 +569,34 @@ public struct AssistantMessage: View {
       excludedToolNames: excludedTools
     )
 
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(Array(grouped.enumerated()), id: \.element.id) { index, part in
-        let topSpacing = index == 0
-          ? 0
-          : spacingBetween(previous: grouped[index - 1].kind, current: part.kind)
-
-        partView(
-          part,
-          showsReasoning: resolvedShowsReasoning,
-          toolRenderers: resolvedToolRenderers,
-          dataRenderers: resolvedDataRenderers,
-          toolStatusStrings: resolvedToolStatusStrings,
-          toolDefaultStatusStrings: resolvedToolDefaultStatusStrings,
-          toolDefaultRenderer: resolvedToolDefaultRenderer,
-          onToolApprovalResponse: resolvedOnToolApprovalResponse
-        )
-        .padding(.top, topSpacing)
-      }
-    }
+    partsStack(
+      grouped,
+      showsReasoning: resolvedShowsReasoning,
+      toolRenderers: resolvedToolRenderers,
+      dataRenderers: resolvedDataRenderers,
+      toolStatusStrings: resolvedToolStatusStrings,
+      toolDefaultStatusStrings: resolvedToolDefaultStatusStrings,
+      toolDefaultRenderer: resolvedToolDefaultRenderer,
+      workDuration: resolvedWorkDuration,
+      onToolApprovalResponse: resolvedOnToolApprovalResponse
+    )
     .frame(maxWidth: .infinity, alignment: .leading)
     .contentShape(Rectangle())
     .background(Color.clear)
+    .onAppear {
+      if isActivelyWorking {
+        ensureWorkStartTime()
+      }
+    }
+    .onChange(of: isActivelyWorking) { _, nowWorking in
+      if nowWorking {
+        ensureWorkStartTime()
+      } else if let start = workStartTime ?? AssistantMeasuredDurationCache.startTime(for: messageID) {
+        let elapsed = Date().timeIntervalSince(start)
+        measuredWorkDuration = elapsed
+        AssistantMeasuredDurationCache.storeDuration(elapsed, for: messageID)
+      }
+    }
     .contextMenu {
       let copyText = assistantCopyText(parts)
       if copyText.isEmpty == false {
@@ -581,7 +616,39 @@ public struct AssistantMessage: View {
     }
   }
 
-  @ViewBuilder
+  private func partsStack(
+    _ grouped: [AssistantGroupedPart],
+    showsReasoning: Bool,
+    toolRenderers: [String: ToolRenderer],
+    dataRenderers: [String: DataRenderer],
+    toolStatusStrings: [String: ToolStatusStrings],
+    toolDefaultStatusStrings: ToolStatusStrings,
+    toolDefaultRenderer: ToolDefaultRenderer?,
+    workDuration: TimeInterval?,
+    onToolApprovalResponse: @escaping (_ approvalID: String, _ approved: Bool, _ reason: String?) -> Void
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(grouped.enumerated()), id: \.element.id) { index, part in
+        let topSpacing = index == 0
+          ? 0
+          : spacingBetween(previous: grouped[index - 1].kind, current: part.kind)
+
+        partView(
+          part,
+          showsReasoning: showsReasoning,
+          toolRenderers: toolRenderers,
+          dataRenderers: dataRenderers,
+          toolStatusStrings: toolStatusStrings,
+          toolDefaultStatusStrings: toolDefaultStatusStrings,
+          toolDefaultRenderer: toolDefaultRenderer,
+          workDuration: workDuration,
+          onToolApprovalResponse: onToolApprovalResponse
+        )
+        .padding(.top, topSpacing)
+      }
+    }
+  }
+
   private func partView(
     _ part: AssistantGroupedPart,
     showsReasoning: Bool,
@@ -590,15 +657,19 @@ public struct AssistantMessage: View {
     toolStatusStrings: [String: ToolStatusStrings],
     toolDefaultStatusStrings: ToolStatusStrings,
     toolDefaultRenderer: ToolDefaultRenderer?,
+    workDuration: TimeInterval?,
     onToolApprovalResponse: @escaping (_ approvalID: String, _ approved: Bool, _ reason: String?) -> Void
-  ) -> some View {
+  ) -> AnyView {
     switch part.kind {
     case .text(let text):
-      textView(text)
-        .frame(maxWidth: .infinity, alignment: .leading)
+      return AnyView(
+        textView(text)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      )
 
     case .reasoning(let text, let isStreaming):
-      if showsReasoning {
+      guard showsReasoning else { return AnyView(EmptyView()) }
+      return AnyView(
         ReasoningDisclosure(
           isStreaming: isStreaming,
           defaultOpen: false,
@@ -606,57 +677,89 @@ public struct AssistantMessage: View {
         ) {
           reasoningTextView(text)
         }
-      }
+      )
 
     case .tool(let tool):
-      toolView(
-        tool,
-        toolRenderers: toolRenderers,
-        toolStatusStrings: toolStatusStrings,
-        toolDefaultStatusStrings: toolDefaultStatusStrings,
-        toolDefaultRenderer: toolDefaultRenderer,
-        onToolApprovalResponse: onToolApprovalResponse
+      return AnyView(
+        toolView(
+          tool,
+          toolRenderers: toolRenderers,
+          toolStatusStrings: toolStatusStrings,
+          toolDefaultStatusStrings: toolDefaultStatusStrings,
+          toolDefaultRenderer: toolDefaultRenderer,
+          onToolApprovalResponse: onToolApprovalResponse
+        )
+        .transition(environmentToolTransition)
       )
-      .transition(environmentToolTransition)
 
     case .workGroup(let items):
-      ToolGroupPartView(
-        items: items,
-        toolStatusStrings: toolStatusStrings,
-        defaultStatusStrings: toolDefaultStatusStrings,
-        header: environmentToolGroupHeaderRenderer,
-        toolChildView: { tool in
-          AnyView(
-            toolView(
-              tool,
-              toolRenderers: toolRenderers,
-              toolStatusStrings: toolStatusStrings,
-              toolDefaultStatusStrings: toolDefaultStatusStrings,
-              toolDefaultRenderer: toolDefaultRenderer,
-              onToolApprovalResponse: onToolApprovalResponse
+      return AnyView(
+        ToolGroupPartView(
+          items: items,
+          toolStatusStrings: toolStatusStrings,
+          defaultStatusStrings: toolDefaultStatusStrings,
+          header: environmentToolGroupHeaderRenderer,
+          toolChildView: { tool in
+            AnyView(
+              toolView(
+                tool,
+                toolRenderers: toolRenderers,
+                toolStatusStrings: toolStatusStrings,
+                toolDefaultStatusStrings: toolDefaultStatusStrings,
+                toolDefaultRenderer: toolDefaultRenderer,
+                onToolApprovalResponse: onToolApprovalResponse
+              )
             )
+          },
+          reasoningTextView: { text in
+            reasoningTextView(text)
+          }
+        )
+        .transition(environmentToolTransition)
+      )
+
+    case .turnFold(let foldedParts):
+      return AnyView(
+        TurnWorkFoldView(label: ToolWorkPresentation.turnFoldLabel(duration: workDuration)) {
+          partsStack(
+            foldedParts,
+            showsReasoning: showsReasoning,
+            toolRenderers: toolRenderers,
+            dataRenderers: dataRenderers,
+            toolStatusStrings: toolStatusStrings,
+            toolDefaultStatusStrings: toolDefaultStatusStrings,
+            toolDefaultRenderer: toolDefaultRenderer,
+            workDuration: workDuration,
+            onToolApprovalResponse: onToolApprovalResponse
           )
-        },
-        reasoningTextView: { text in
-          reasoningTextView(text)
         }
       )
-      .transition(environmentToolTransition)
 
     case .fileGroup(let attachments):
-      FileAttachmentsRow(attachments: attachments)
+      return AnyView(FileAttachmentsRow(attachments: attachments))
 
     case .sourceURL(let url, let title):
-      SourceLinkRow(url: url, title: title)
+      return AnyView(SourceLinkRow(url: url, title: title))
 
     case .sourceDocument(let title, let filename, let mediaType):
-      SourceDocumentRow(title: title, filename: filename, mediaType: mediaType)
+      return AnyView(SourceDocumentRow(title: title, filename: filename, mediaType: mediaType))
 
     case .data(let type, let id, let value):
-      dataRenderers[type]?(DataRenderContext(id: id, value: value))
+      if let view = dataRenderers[type]?(DataRenderContext(id: id, value: value)) {
+        return view
+      }
+      return AnyView(EmptyView())
 
     case .stepStart:
-      EmptyView()
+      return AnyView(EmptyView())
+    }
+  }
+
+  private func ensureWorkStartTime() {
+    if workStartTime == nil {
+      let existing = AssistantMeasuredDurationCache.startTime(for: messageID) ?? Date()
+      workStartTime = existing
+      AssistantMeasuredDurationCache.storeStartTime(existing, for: messageID)
     }
   }
 
@@ -666,6 +769,8 @@ public struct AssistantMessage: View {
   ) -> CGFloat {
     if case .stepStart = previous { return 0 }
     if case .stepStart = current { return 0 }
+
+    if case .turnFold = previous { return 12 }
 
     if previous.isWorkLike && current.isWorkLike {
       return 4
@@ -761,6 +866,34 @@ public extension View {
   }
 }
 
+@MainActor
+private enum AssistantMeasuredDurationCache {
+  private static var startTimes: [String: Date] = [:]
+  private static var durations: [String: TimeInterval] = [:]
+
+  static func startTime(for messageID: String?) -> Date? {
+    guard let messageID else { return nil }
+    return startTimes[messageID]
+  }
+
+  static func storeStartTime(_ date: Date, for messageID: String?) {
+    guard let messageID else { return }
+    if startTimes[messageID] == nil {
+      startTimes[messageID] = date
+    }
+  }
+
+  static func duration(for messageID: String?) -> TimeInterval? {
+    guard let messageID else { return nil }
+    return durations[messageID]
+  }
+
+  static func storeDuration(_ duration: TimeInterval, for messageID: String?) {
+    guard let messageID else { return }
+    durations[messageID] = duration
+  }
+}
+
 private func assistantCopyText(_ parts: [ChatMessagePart]) -> String {
   parts.compactMap { part in
     guard case let .text(text) = part else { return nil }
@@ -781,7 +914,7 @@ private func copyToPasteboard(_ text: String) {
 // MARK: - Part Grouping (Testable)
 
 struct AssistantGroupedPart: Identifiable, Equatable {
-  enum Kind: Equatable {
+  indirect enum Kind: Equatable {
     case stepStart
     case text(String)
     case reasoning(String, isStreaming: Bool)
@@ -790,6 +923,7 @@ struct AssistantGroupedPart: Identifiable, Equatable {
     case sourceDocument(title: String, filename: String?, mediaType: String)
     case tool(ChatToolPart)
     case workGroup([WorkLogItem])
+    case turnFold([AssistantGroupedPart])
     case data(type: String, id: String?, value: JSONValue)
 
     var isWorkLike: Bool {
@@ -807,12 +941,76 @@ struct AssistantGroupedPart: Identifiable, Equatable {
 }
 
 enum AssistantPartGrouper {
+  static func hasActiveWork(_ parts: [ChatMessagePart]) -> Bool {
+    parts.contains { part in
+      switch part {
+      case .tool(let tool):
+        return ToolWorkPresentation.isLoading(tool.state)
+          || ToolWorkPresentation.isAwaitingApproval(tool.state)
+      case .reasoning(let reasoning):
+        return reasoning.state == .streaming
+      case .text(let text):
+        return text.state == .streaming
+      default:
+        return false
+      }
+    }
+  }
+
   static func group(
     _ parts: [ChatMessagePart],
     grouping: ToolGrouping?,
     showsReasoning: Bool = true,
     excludedToolNames: Set<String> = []
   ) -> [AssistantGroupedPart] {
+    if let grouping, grouping.foldsCompletedTurn, hasActiveWork(parts) == false {
+      let lastWorkIndex = parts.lastIndex { part in
+        switch part {
+        case .tool:
+          return true
+        case .reasoning:
+          return showsReasoning
+        default:
+          return false
+        }
+      }
+
+      if let lastWorkIndex,
+         let finalResponseStartIndex = parts[(lastWorkIndex + 1)...].firstIndex(where: { part in
+           if case .text(let text) = part {
+             return text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+           }
+           return false
+         }) {
+        let prefixParts = Array(parts[..<finalResponseStartIndex])
+        let hasExcludedTool = prefixParts.contains { part in
+          if case .tool(let tool) = part {
+            return excludedToolNames.contains(tool.toolName)
+          }
+          return false
+        }
+        if hasExcludedTool == false {
+          var innerGrouping = grouping
+          innerGrouping.foldsCompletedTurn = false
+          let foldedParts = group(
+            prefixParts,
+            grouping: innerGrouping,
+            showsReasoning: showsReasoning,
+            excludedToolNames: excludedToolNames
+          )
+          if foldedParts.isEmpty == false {
+            let suffixParts = group(
+              Array(parts[finalResponseStartIndex...]),
+              grouping: innerGrouping,
+              showsReasoning: showsReasoning,
+              excludedToolNames: excludedToolNames
+            )
+            return [.init(id: "turn-fold", kind: .turnFold(foldedParts))] + suffixParts
+          }
+        }
+      }
+    }
+
     var result: [AssistantGroupedPart] = []
     var fileBuffer: [FileAttachment] = []
     var fileGroupIndex = 0
@@ -824,6 +1022,15 @@ enum AssistantPartGrouper {
       var partIndex: Int {
         switch self {
         case .tool(let idx, _), .reasoning(let idx, _, _, _): return idx
+        }
+      }
+
+      var isLive: Bool {
+        switch self {
+        case .tool(_, let tool):
+          return ToolWorkPresentation.isLoading(tool.state)
+        case .reasoning(_, _, _, let isStreaming):
+          return isStreaming
         }
       }
     }
@@ -854,7 +1061,8 @@ enum AssistantPartGrouper {
         if case .tool = entry { return count + 1 }
         return count
       }
-      if let grouping, toolCount >= grouping.minimumCount {
+      let isLiveTurnBuffer = grouping?.foldsCompletedTurn == true && workBuffer.contains(where: \.isLive)
+      if let grouping, (toolCount >= grouping.minimumCount || isLiveTurnBuffer) {
         let items: [WorkLogItem] = workBuffer.compactMap { entry in
           switch entry {
           case .tool(_, let tool):
@@ -863,7 +1071,9 @@ enum AssistantPartGrouper {
             return showsReasoning ? .reasoning(id: id, text: text, isStreaming: isStreaming) : nil
           }
         }
-        result.append(.init(id: "tools-\(first.partIndex)", kind: .workGroup(items)))
+        if items.isEmpty == false {
+          result.append(.init(id: "tools-\(first.partIndex)", kind: .workGroup(items)))
+        }
       } else {
         emitIndividual(workBuffer)
       }

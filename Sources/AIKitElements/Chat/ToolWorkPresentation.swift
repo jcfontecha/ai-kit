@@ -401,6 +401,62 @@ public enum ToolWorkPresentation {
     )
   }
 
+  /// Formats an elapsed duration matching T3 Code's `Worked for …` formatting
+  /// (`420ms`, `3.6s`, `42s`, `1m 15s`, `1h 2m 5s`).
+  public static func formatDuration(_ duration: TimeInterval) -> String {
+    guard duration.isFinite, duration >= 0 else { return "0ms" }
+    let ms = duration * 1000
+    if ms < 1000 {
+      return "\(max(1, Int(ms.rounded())))ms"
+    }
+    if ms < 10_000 {
+      let tenths = Int((ms / 100).rounded())
+      if tenths % 10 == 0 {
+        return "\(tenths / 10)s"
+      }
+      return "\(tenths / 10).\(tenths % 10)s"
+    }
+    let totalSeconds = Int((ms / 1000).rounded())
+    if totalSeconds < 60 {
+      return "\(totalSeconds)s"
+    }
+    let hours = totalSeconds / 3600
+    let minutes = (totalSeconds % 3600) / 60
+    let seconds = totalSeconds % 60
+    if hours == 0 {
+      return "\(minutes)m \(seconds)s"
+    }
+    if minutes > 0 {
+      return "\(hours)h \(minutes)m \(seconds)s"
+    }
+    if seconds > 0 {
+      return "\(hours)h \(seconds)s"
+    }
+    return "\(hours)h"
+  }
+
+  /// Header label for a completed turn fold (`Worked for 1m 15s` or `Worked`).
+  public static func turnFoldLabel(duration: TimeInterval?) -> String {
+    guard let duration, duration.isFinite, duration > 0 else { return "Worked" }
+    return "Worked for \(formatDuration(duration))"
+  }
+
+  /// Extracts a turn work duration (in seconds) from `ChatMessage.metadata` if present.
+  /// Supports numeric `workDuration` / `durationSeconds` (seconds) or `durationMs` (milliseconds).
+  public static func extractWorkDuration(from metadata: JSONValue?) -> TimeInterval? {
+    guard case let .object(dict) = metadata else { return nil }
+    if case let .number(seconds) = dict["workDuration"], seconds.isFinite, seconds > 0 {
+      return seconds
+    }
+    if case let .number(seconds) = dict["durationSeconds"], seconds.isFinite, seconds > 0 {
+      return seconds
+    }
+    if case let .number(ms) = dict["durationMs"], ms.isFinite, ms > 0 {
+      return ms / 1000
+    }
+    return nil
+  }
+
   /// Picks the best single-line item to display while a work group is actively streaming.
   public static func activeLiveItem(in items: [WorkLogItem]) -> WorkLogItem? {
     if let runningTool = items.last(where: { item in

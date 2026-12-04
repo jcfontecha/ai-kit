@@ -120,7 +120,6 @@ public struct ToolPartView: View {
           onApprove: { sendApproval?(true, nil) },
           onReject: { sendApproval?(false, nil) }
         )
-        .padding(.leading, 24)
       }
     }
   }
