@@ -281,4 +281,25 @@ final class ToolWorkPresentationTests: XCTestCase {
     let approvalGrouped = AssistantPartGrouper.group(approvalParts, grouping: .turnFold, showsReasoning: true)
     XCTAssertFalse(approvalGrouped.contains { if case .turnFold = $0.kind { return true }; return false })
   }
+
+  func testTurnFoldPreservesMultipleFinalResponseTextPartsAfterLastWorkItem() {
+    let parts: [ChatMessagePart] = [
+      .tool(.init(toolCallID: "t1", toolName: "read_file", state: .outputAvailable(preliminary: false))),
+      .text(.init(id: "mid", text: "Checking one more file.", state: .done)),
+      .tool(.init(toolCallID: "t2", toolName: "bash", state: .outputAvailable(preliminary: false))),
+      .text(.init(id: "ans-1", text: "First answer paragraph.", state: .done)),
+      .text(.init(id: "ans-2", text: "Second answer paragraph.", state: .done)),
+    ]
+
+    let grouped = AssistantPartGrouper.group(parts, grouping: .turnFold, showsReasoning: true)
+    XCTAssertEqual(grouped.count, 3)
+    guard case .turnFold(let folded) = grouped[0].kind else {
+      return XCTFail("Expected leading .turnFold")
+    }
+    XCTAssertEqual(folded.count, 3)
+    guard case .text("First answer paragraph.") = grouped[1].kind,
+          case .text("Second answer paragraph.") = grouped[2].kind else {
+      return XCTFail("Expected every text part after the last work item to remain visible outside the fold")
+    }
+  }
 }

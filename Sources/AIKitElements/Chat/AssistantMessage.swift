@@ -584,20 +584,17 @@ public struct AssistantMessage: View {
     .contentShape(Rectangle())
     .background(Color.clear)
     .onAppear {
-      if isActivelyWorking, workStartTime == nil {
-        workStartTime = Date()
+      if isActivelyWorking {
+        ensureWorkStartTime()
       }
     }
     .onChange(of: isActivelyWorking) { _, nowWorking in
       if nowWorking {
-        if workStartTime == nil {
-          workStartTime = Date()
-        }
-      } else if let start = workStartTime {
+        ensureWorkStartTime()
+      } else if let start = workStartTime ?? AssistantMeasuredDurationCache.startTime(for: messageID) {
         let elapsed = Date().timeIntervalSince(start)
         measuredWorkDuration = elapsed
-        AssistantMeasuredDurationCache.store(elapsed, for: messageID)
-        workStartTime = nil
+        AssistantMeasuredDurationCache.storeDuration(elapsed, for: messageID)
       }
     }
     .contextMenu {
@@ -758,6 +755,14 @@ public struct AssistantMessage: View {
     }
   }
 
+  private func ensureWorkStartTime() {
+    if workStartTime == nil {
+      let existing = AssistantMeasuredDurationCache.startTime(for: messageID) ?? Date()
+      workStartTime = existing
+      AssistantMeasuredDurationCache.storeStartTime(existing, for: messageID)
+    }
+  }
+
   private func spacingBetween(
     previous: AssistantGroupedPart.Kind,
     current: AssistantGroupedPart.Kind
@@ -863,14 +868,27 @@ public extension View {
 
 @MainActor
 private enum AssistantMeasuredDurationCache {
+  private static var startTimes: [String: Date] = [:]
   private static var durations: [String: TimeInterval] = [:]
+
+  static func startTime(for messageID: String?) -> Date? {
+    guard let messageID else { return nil }
+    return startTimes[messageID]
+  }
+
+  static func storeStartTime(_ date: Date, for messageID: String?) {
+    guard let messageID else { return }
+    if startTimes[messageID] == nil {
+      startTimes[messageID] = date
+    }
+  }
 
   static func duration(for messageID: String?) -> TimeInterval? {
     guard let messageID else { return nil }
     return durations[messageID]
   }
 
-  static func store(_ duration: TimeInterval, for messageID: String?) {
+  static func storeDuration(_ duration: TimeInterval, for messageID: String?) {
     guard let messageID else { return }
     durations[messageID] = duration
   }
@@ -946,30 +964,32 @@ enum AssistantPartGrouper {
     excludedToolNames: Set<String> = []
   ) -> [AssistantGroupedPart] {
     if let grouping, grouping.foldsCompletedTurn, hasActiveWork(parts) == false {
-      if let terminalTextIndex = parts.lastIndex(where: { part in
-        if case .text(let text) = part {
-          return text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+      let lastWorkIndex = parts.lastIndex { part in
+        switch part {
+        case .tool:
+          return true
+        case .reasoning:
+          return showsReasoning
+        default:
+          return false
         }
-        return false
-      }), terminalTextIndex > 0 {
-        let prefixParts = Array(parts[..<terminalTextIndex])
+      }
+
+      if let lastWorkIndex,
+         let finalResponseStartIndex = parts[(lastWorkIndex + 1)...].firstIndex(where: { part in
+           if case .text(let text) = part {
+             return text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+           }
+           return false
+         }) {
+        let prefixParts = Array(parts[..<finalResponseStartIndex])
         let hasExcludedTool = prefixParts.contains { part in
           if case .tool(let tool) = part {
             return excludedToolNames.contains(tool.toolName)
           }
           return false
         }
-        let hasWork = prefixParts.contains { part in
-          switch part {
-          case .tool:
-            return true
-          case .reasoning:
-            return showsReasoning
-          default:
-            return false
-          }
-        }
-        if hasWork && hasExcludedTool == false {
+        if hasExcludedTool == false {
           var innerGrouping = grouping
           innerGrouping.foldsCompletedTurn = false
           let foldedParts = group(
@@ -980,7 +1000,7 @@ enum AssistantPartGrouper {
           )
           if foldedParts.isEmpty == false {
             let suffixParts = group(
-              Array(parts[terminalTextIndex...]),
+              Array(parts[finalResponseStartIndex...]),
               grouping: innerGrouping,
               showsReasoning: showsReasoning,
               excludedToolNames: excludedToolNames
