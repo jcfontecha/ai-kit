@@ -55,41 +55,25 @@ struct ToolGroupPartView: View {
       defaultStatusStrings: defaultStatusStrings,
       provider: summaryProvider
     )
+    let liveItem = groupSummary.isLoading ? ToolWorkPresentation.activeLiveItem(in: items) : nil
+    let liveHeader = liveItem.map { resolveLiveHeader(for: $0) }
 
-    if groupSummary.isLoading, let liveItem = ToolWorkPresentation.activeLiveItem(in: items) {
-      let liveHeader = resolveLiveHeader(for: liveItem)
-      return AnyView(
-        WorkLogRow(
-          iconName: liveHeader.iconName,
-          action: liveHeader.action,
-          detail: liveHeader.detail,
-          usesMonospaceDetail: liveHeader.usesMonospaceDetail,
-          prefersMiddleTruncation: liveHeader.prefersMiddleTruncation,
-          trailingBadge: items.count > 1 ? "\(items.count)" : nil,
-          isLoading: true,
-          isError: groupSummary.hasFailure,
-          isExpandable: true,
-          isExpanded: isExpanded,
-          onToggle: { isExpanded.toggle() }
-        ) {
-          expandedChildren
-        }
-      )
+    return WorkLogRow(
+      iconName: liveHeader?.iconName ?? groupSummary.iconName,
+      action: liveHeader?.action ?? groupSummary.label,
+      detail: liveHeader?.detail,
+      usesMonospaceDetail: liveHeader?.usesMonospaceDetail ?? false,
+      prefersMiddleTruncation: liveHeader?.prefersMiddleTruncation ?? false,
+      trailingBadge: liveItem != nil && items.count > 1 ? "\(items.count)" : nil,
+      isLoading: liveItem != nil,
+      isError: groupSummary.hasFailure,
+      isExpandable: true,
+      isExpanded: isExpanded,
+      transitionID: liveItem?.id,
+      onToggle: { isExpanded.toggle() }
+    ) {
+      expandedChildren
     }
-
-    return AnyView(
-      WorkLogRow(
-        iconName: groupSummary.iconName,
-        action: groupSummary.label,
-        isLoading: false,
-        isError: groupSummary.hasFailure,
-        isExpandable: true,
-        isExpanded: isExpanded,
-        onToggle: { isExpanded.toggle() }
-      ) {
-        expandedChildren
-      }
-    )
   }
 
   @ViewBuilder

@@ -291,6 +291,11 @@ private enum CodingAssistantDemoFixture {
             text: "Found the issue: `value(for:loader:)` awaits `loader()` without coalescing in-flight tasks, allowing duplicate fetches for the same key.",
             state: .done
           )),
+          .text(.init(
+            id: "code-mid-1",
+            text: "I found the actor reentrancy bug in `CacheStore.value(for:loader:)` — applying in-flight task coalescing and running the test suite.",
+            state: .done
+          )),
           .stepStart,
           .tool(.init(
             toolCallID: "c-5",
@@ -370,7 +375,8 @@ private enum CodingAssistantDemoFixture {
             """,
             state: .done
           )),
-        ]
+        ],
+        metadata: .object(["workDuration": .number(75)])
       ),
       ChatMessage(
         id: "code-u-2",

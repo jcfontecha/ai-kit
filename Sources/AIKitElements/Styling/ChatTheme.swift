@@ -132,9 +132,8 @@ public struct ChatTheme: Sendable {
 
   public static let standard = ChatTheme()
 
-  /// Preset tuned for coding-assistant workflows: compact work-log rows,
-  /// heterogeneous tool + reasoning grouping, compact headings, framed code blocks,
-  /// and diagnostics-style tables.
+  /// Preset tuned for coding-assistant workflows: T3 Code–style turn folding, compact work-log rows,
+  /// compact headings, framed code blocks, and diagnostics-style tables.
   public static let codingAssistant = ChatTheme(
     spacing: .init(
       messageRow: 18,
@@ -143,7 +142,7 @@ public struct ChatTheme: Sendable {
     ),
     tool: .init(
       defaultStatusStrings: .standard,
-      defaultGrouping: .workLog
+      defaultGrouping: .turnFold
     ),
     markdown: .init(style: .init())
   )

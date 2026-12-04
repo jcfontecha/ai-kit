@@ -67,13 +67,13 @@ public struct ReasoningDisclosure<Content: View>: View {
         } label: {
           HStack(spacing: 6) {
             Image(systemName: "brain")
-              .font(.system(size: 13, weight: .medium))
-              .frame(width: 18, alignment: .center)
+              .font(.system(size: 15, weight: .medium))
+              .frame(width: 20, alignment: .center)
             thinkingMessage
               .lineLimit(1)
             Spacer(minLength: 0)
           }
-          .font(.subheadline)
+          .font(.body)
           .foregroundStyle(.secondary)
           .contentShape(Rectangle())
         }
@@ -160,13 +160,7 @@ public struct ReasoningDisclosure<Content: View>: View {
       autoCloseTask = Task { @MainActor in
         try? await Task.sleep(nanoseconds: UInt64(autoCloseDelay * 1_000_000_000))
         guard hasAutoClosed == false else { return }
-        if reduceMotion {
-          setOpen(false)
-        } else {
-          withAnimation(.snappy(duration: 0.22)) {
-            setOpen(false)
-          }
-        }
+        setOpen(false)
         hasAutoClosed = true
       }
     }

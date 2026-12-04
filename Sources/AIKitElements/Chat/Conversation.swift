@@ -342,7 +342,11 @@ public struct Conversation<MessageView: View>: View {
 
       case .assistant:
         HStack(alignment: .top) {
-          AssistantMessage(messageID: message.id, parts: message.parts)
+          AssistantMessage(
+            messageID: message.id,
+            parts: message.parts,
+            workDuration: ToolWorkPresentation.extractWorkDuration(from: message.metadata)
+          )
         }
 
       case .system:

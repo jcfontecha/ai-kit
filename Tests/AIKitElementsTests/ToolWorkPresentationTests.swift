@@ -210,4 +210,75 @@ final class ToolWorkPresentationTests: XCTestCase {
       XCTFail("Expected both tools to render individually when grouping is nil")
     }
   }
+
+  func testFormatDurationAndTurnFoldLabelMatchT3Code() {
+    XCTAssertEqual(ToolWorkPresentation.formatDuration(0.42), "420ms")
+    XCTAssertEqual(ToolWorkPresentation.formatDuration(3.64), "3.6s")
+    XCTAssertEqual(ToolWorkPresentation.formatDuration(4.0), "4s")
+    XCTAssertEqual(ToolWorkPresentation.formatDuration(42), "42s")
+    XCTAssertEqual(ToolWorkPresentation.formatDuration(75), "1m 15s")
+    XCTAssertEqual(ToolWorkPresentation.formatDuration(3665), "1h 1m 5s")
+    XCTAssertEqual(ToolWorkPresentation.turnFoldLabel(duration: 75), "Worked for 1m 15s")
+    XCTAssertEqual(ToolWorkPresentation.turnFoldLabel(duration: nil), "Worked")
+    XCTAssertEqual(
+      ToolWorkPresentation.extractWorkDuration(from: .object(["workDuration": .number(75)])),
+      75
+    )
+    XCTAssertEqual(
+      ToolWorkPresentation.extractWorkDuration(from: .object(["durationMs": .number(1500)])),
+      1.5
+    )
+  }
+
+  func testTurnFoldCollapsesCompletedWorkAndMidTurnTextLeavingFinalResponse() {
+    let parts: [ChatMessagePart] = [
+      .reasoning(.init(id: "r1", text: "Checking CacheStore", state: .done)),
+      .tool(.init(toolCallID: "t1", toolName: "read_file", state: .outputAvailable(preliminary: false))),
+      .tool(.init(toolCallID: "t2", toolName: "grep_search", state: .outputAvailable(preliminary: false))),
+      .text(.init(id: "mid", text: "Found the issue, patching now.", state: .done)),
+      .tool(.init(toolCallID: "t3", toolName: "edit_file", state: .outputAvailable(preliminary: false))),
+      .tool(.init(toolCallID: "t4", toolName: "bash", state: .outputAvailable(preliminary: false))),
+      .text(.init(id: "final", text: "## Root Cause\n\nFixed.", state: .done)),
+    ]
+
+    let grouped = AssistantPartGrouper.group(parts, grouping: .turnFold, showsReasoning: true)
+    XCTAssertEqual(grouped.count, 2)
+    guard case .turnFold(let folded) = grouped[0].kind else {
+      return XCTFail("Expected leading .turnFold")
+    }
+    XCTAssertEqual(folded.count, 3)
+    if case .workGroup = folded[0].kind,
+       case .text("Found the issue, patching now.") = folded[1].kind,
+       case .workGroup = folded[2].kind {
+      // ok
+    } else {
+      XCTFail("Expected folded parts to preserve inner work groups and mid-turn commentary")
+    }
+    guard case .text(let finalText) = grouped[1].kind else {
+      return XCTFail("Expected trailing final response text")
+    }
+    XCTAssertEqual(finalText, "## Root Cause\n\nFixed.")
+  }
+
+  func testTurnFoldStaysLiveWhileStreamingOrAwaitingApproval() {
+    let streamingParts: [ChatMessagePart] = [
+      .reasoning(.init(id: "r1", text: "Inspecting", state: .done)),
+      .tool(.init(toolCallID: "t1", toolName: "read_file", state: .inputAvailable)),
+    ]
+    let liveGrouped = AssistantPartGrouper.group(streamingParts, grouping: .turnFold, showsReasoning: true)
+    XCTAssertEqual(liveGrouped.count, 1)
+    XCTAssertEqual(liveGrouped[0].id, "tools-0")
+    guard case .workGroup(let liveItems) = liveGrouped[0].kind else {
+      return XCTFail("Expected active live turn to render in one stable .workGroup")
+    }
+    XCTAssertEqual(liveItems.count, 2)
+
+    let approvalParts: [ChatMessagePart] = [
+      .tool(.init(toolCallID: "t1", toolName: "bash", state: .outputAvailable(preliminary: false))),
+      .tool(.init(toolCallID: "t2", toolName: "bash", approval: .init(id: "ap1"), state: .approvalRequested(approvalID: "ap1"))),
+      .text(.init(id: "txt", text: "Ready once approved.", state: .done)),
+    ]
+    let approvalGrouped = AssistantPartGrouper.group(approvalParts, grouping: .turnFold, showsReasoning: true)
+    XCTAssertFalse(approvalGrouped.contains { if case .turnFold = $0.kind { return true }; return false })
+  }
 }
