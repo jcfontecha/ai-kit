@@ -70,7 +70,6 @@ private final class ConversationMessageCell: UICollectionViewCell {
     super.init(frame: frame)
     backgroundColor = .clear
     contentView.backgroundColor = .clear
-    contentView.clipsToBounds = true
   }
 
   @available(*, unavailable)

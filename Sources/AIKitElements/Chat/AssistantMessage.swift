@@ -559,7 +559,9 @@ public struct AssistantMessage: View {
     let groupingConfig = resolvedToolGrouping
     let excludedTools: Set<String> = groupingConfig.isAutomatic ? Set(resolvedToolRenderers.keys) : []
     let isActivelyWorking = AssistantPartGrouper.hasActiveWork(parts)
-    let resolvedWorkDuration = workDuration ?? measuredWorkDuration
+    let resolvedWorkDuration = workDuration
+      ?? measuredWorkDuration
+      ?? AssistantMeasuredDurationCache.duration(for: messageID)
     let grouped = AssistantPartGrouper.group(
       parts,
       grouping: groupingConfig.grouping,
@@ -592,7 +594,9 @@ public struct AssistantMessage: View {
           workStartTime = Date()
         }
       } else if let start = workStartTime {
-        measuredWorkDuration = Date().timeIntervalSince(start)
+        let elapsed = Date().timeIntervalSince(start)
+        measuredWorkDuration = elapsed
+        AssistantMeasuredDurationCache.store(elapsed, for: messageID)
         workStartTime = nil
       }
     }
@@ -854,6 +858,21 @@ public extension View {
 
   func assistantMessageOnRegenerate(_ handler: @escaping (_ messageID: String?) -> Void) -> some View {
     environment(\.assistantMessageOnRegenerate, handler)
+  }
+}
+
+@MainActor
+private enum AssistantMeasuredDurationCache {
+  private static var durations: [String: TimeInterval] = [:]
+
+  static func duration(for messageID: String?) -> TimeInterval? {
+    guard let messageID else { return nil }
+    return durations[messageID]
+  }
+
+  static func store(_ duration: TimeInterval, for messageID: String?) {
+    guard let messageID else { return }
+    durations[messageID] = duration
   }
 }
 
