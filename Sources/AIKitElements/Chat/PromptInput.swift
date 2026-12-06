@@ -25,6 +25,9 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
   let maxVisibleLines: Int
   /// Fill the height SwiftUI gives the view and scroll inside it, instead of growing line by line.
   let fillsHeight: Bool
+  /// Changes when `text` is bound to a different value, such as a question's typed answer in place
+  /// of the draft, so the view takes the new text even mid-edit.
+  let textSource: String
   let focusRequestToken: FocusRequestToken
   let onPasteImages: (([UIImage]) -> Void)?
   let onEditingChanged: ((Bool) -> Void)?
@@ -60,12 +63,18 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
     view.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
     context.coordinator.lastTextViewText = view.text
+    context.coordinator.lastTextSource = textSource
     context.coordinator.updateHeight(for: view)
     return view
   }
 
   func updateUIView(_ uiView: UITextView, context: Context) {
-    if uiView.text != text {
+    context.coordinator.rebind($text)
+    if textSource != context.coordinator.lastTextSource {
+      context.coordinator.lastTextSource = textSource
+      uiView.text = text
+      context.coordinator.lastTextViewText = text
+    } else if uiView.text != text {
       // Avoid clobbering the user's caret position when SwiftUI propagates changes back into UIKit.
       // This is especially noticeable for multi-line edits where the selection can jump to the end.
       let wasFirstResponder = uiView.isFirstResponder
@@ -142,6 +151,7 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
     var lastProposedWidth: CGFloat = 0
     var lastFocusRequestToken: FocusRequestToken = .init(external: 0, internal: 0)
     var lastTextViewText: String = ""
+    var lastTextSource: String = ""
     private var pendingCaretAfterNewline: NSRange?
 
     init(
@@ -158,6 +168,10 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
       self.maxVisibleLines = maxVisibleLines
       self.onPasteImages = onPasteImages
       self.onEditingChanged = onEditingChanged
+    }
+
+    func rebind(_ text: Binding<String>) {
+      _text = text
     }
 
     func textViewDidChange(_ textView: UITextView) {
@@ -312,6 +326,7 @@ private struct PromptInputMacTextField: NSViewRepresentable {
   }
 
   func updateNSView(_ nsView: NSTextField, context: Context) {
+    context.coordinator.rebind($text)
     if nsView.stringValue != text {
       nsView.stringValue = text
     }
@@ -350,6 +365,10 @@ private struct PromptInputMacTextField: NSViewRepresentable {
       self._text = text
       self.onPasteImages = onPasteImages
       self.onEditingChanged = onEditingChanged
+    }
+
+    func rebind(_ text: Binding<String>) {
+      _text = text
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -401,6 +420,7 @@ public struct PromptInputField: View {
   @Environment(\.promptInputAddMenu) private var addMenu
   @Environment(\.promptInputModelPicker) private var modelPicker
   @Environment(\.promptInputCustomHeader) private var customHeader
+  @Environment(\.promptInputQuestion) private var questionStore
 
   private let controlSize: CGFloat = 30
   private let controlIconSize: CGFloat = 16
@@ -417,6 +437,9 @@ public struct PromptInputField: View {
   @State private var focusTask: Task<Void, Never>?
   @State private var isFocused: Bool = false
   @State private var isFullScreen: Bool = false
+  @State private var questionSession = PromptInputQuestionSession()
+  @State private var questionAutoAdvanceTask: Task<Void, Never>?
+  @State private var questionSelectionCount = 0
 
   public init(
     text: Binding<String>,
@@ -444,23 +467,25 @@ public struct PromptInputField: View {
 
   public var body: some View {
     PromptInputLayout(isExpanded: isExpanded, fillsHeight: isFullScreen) {
-      if editing != nil || attachments.isEmpty == false || customHeader.isPresent {
+      if editing != nil || attachments.isEmpty == false || customHeader.isPresent || questionRequest != nil {
         header
-          .disabled(isBusy)
+          .disabled(isLocked)
+          // A question leaves with the whole header, so the header carries its quick exit.
+          .transition(questionRequest != nil ? questionPanelTransition : .opacity)
           .layoutValue(key: PromptInputSlotKey.self, value: .header)
       }
       composerField
-        .disabled(isBusy)
+        .disabled(isLocked || activeQuestion?.allowsCustomAnswer == false)
         .layoutValue(key: PromptInputSlotKey.self, value: .field)
-      if showsAddButton {
+      if showsAddButton, questionRequest == nil {
         addButton
-          .disabled(isBusy)
+          .disabled(isLocked)
           .opacity(isFullScreen ? 0 : 1)
           .layoutValue(key: PromptInputSlotKey.self, value: .add)
       }
       accessories
-        .disabled(isBusy)
-        .opacity(isExpanded && isFullScreen == false ? 1 : 0)
+        .disabled(isLocked || questionRequest != nil)
+        .opacity(isExpanded && isFullScreen == false && questionRequest == nil ? 1 : 0)
         .layoutValue(key: PromptInputSlotKey.self, value: .accessories)
       trailingControl
         .layoutValue(key: PromptInputSlotKey.self, value: .trailing)
@@ -474,6 +499,12 @@ public struct PromptInputField: View {
     .preference(key: PromptInputExpandedKey.self, value: isExpanded)
     .animation(.snappy(duration: 0.2), value: trailingKind)
     .animation(.snappy(duration: 0.2), value: showsFullScreenToggle)
+    .animation(.smooth(duration: 0.4), value: questionRequest?.id)
+    .sensoryFeedback(.selection, trigger: questionSelectionCount)
+    .onChange(of: questionRequest?.id, initial: true) { _, newID in
+      questionAutoAdvanceTask?.cancel()
+      questionSession = PromptInputQuestionSession(requestID: newID)
+    }
     .onAppear {
       if editing != nil {
         scheduleFocus()
@@ -495,6 +526,7 @@ public struct PromptInputField: View {
       }
     }
     .onDisappear {
+      questionAutoAdvanceTask?.cancel()
       focusTask?.cancel()
       focusTask = nil
       internalFocusRequestID = 0
@@ -519,13 +551,20 @@ public struct PromptInputField: View {
     #endif
   }
 
-  /// Collapsed is the resting pill: nothing typed, nothing attached, nothing being edited, not focused.
+  /// Collapsed is the resting pill: nothing typed, nothing attached, nothing being edited, no
+  /// question, not focused.
   private var isExpanded: Bool {
-    isFocused || isFullScreen || text.isEmpty == false || attachments.isEmpty == false || customHeader.isPresent || editing != nil
+    isFocused || isFullScreen || text.isEmpty == false || attachments.isEmpty == false || customHeader.isPresent
+      || editing != nil || questionRequest != nil
   }
 
   private var isBusy: Bool {
     status == .streaming || status == .submitted
+  }
+
+  /// A reply in flight locks the composer, except to answer a question the agent is waiting on.
+  private var isLocked: Bool {
+    isBusy && questionRequest == nil
   }
 
   private func scheduleFocus() {
@@ -552,6 +591,18 @@ public struct PromptInputField: View {
 
   private var header: some View {
     VStack(alignment: .leading, spacing: 10) {
+      if let questionRequest {
+        PromptInputQuestionPanel(
+          request: questionRequest,
+          session: questionSession,
+          onSelect: selectQuestionOption,
+          onToggleCollapsed: {
+            withAnimation(.smooth(duration: 0.35)) { questionSession.isCollapsed.toggle() }
+          },
+          onDismiss: questionStore.onDismiss
+        )
+        .transition(questionPanelTransition)
+      }
       if let editing {
         editingRow(editing)
       }
@@ -599,9 +650,16 @@ public struct PromptInputField: View {
   private var composerField: some View {
     textView
       .overlay(alignment: .top) {
-        if text.isEmpty {
-          // Centered on the pill while collapsed, then slides to the leading edge as it opens.
-          Text(placeholder)
+        if fieldText.wrappedValue.isEmpty {
+          // Centered on the pill while collapsed, then slides to the leading edge as it opens. A
+          // new placeholder replaces the old rather than crossfading through it, since the two sit
+          // in different places mid-move.
+          Text(resolvedPlaceholder)
+            .id(resolvedPlaceholder)
+            .transition(.asymmetric(
+              insertion: .opacity.animation(.smooth(duration: 0.25).delay(0.2)),
+              removal: .opacity.animation(.easeOut(duration: 0.08))
+            ))
             .font(.body)
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -618,11 +676,12 @@ public struct PromptInputField: View {
     // One frame for both modes: branching here would give the text view a new identity and drop focus.
     let lineHeight = max(iOSTextViewHeight, bodyLineHeight)
     PromptInputiOSTextField(
-      text: $text,
+      text: fieldText,
       measuredHeight: $iOSTextViewHeight,
       contentHeight: $iOSTextContentHeight,
       maxVisibleLines: 8,
       fillsHeight: isFullScreen,
+      textSource: activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id)" } ?? "draft",
       focusRequestToken: resolvedFocusRequestToken,
       onPasteImages: onPasteImages,
       onEditingChanged: { isEditing in
@@ -632,7 +691,7 @@ public struct PromptInputField: View {
       }
     )
     .font(.body)
-    .accessibilityLabel(placeholder)
+    .accessibilityLabel(resolvedPlaceholder)
     .frame(
       maxWidth: .infinity,
       minHeight: bodyLineHeight,
@@ -642,14 +701,14 @@ public struct PromptInputField: View {
     )
     #else
     PromptInputMacTextField(
-      text: $text,
+      text: fieldText,
       focusRequestToken: resolvedFocusRequestToken,
       onPasteImages: onPasteImages,
       onEditingChanged: { isEditing in
         isFocused = isEditing
       }
     )
-    .accessibilityLabel(placeholder)
+    .accessibilityLabel(resolvedPlaceholder)
     #endif
   }
 
@@ -718,6 +777,7 @@ public struct PromptInputField: View {
   }
 
   private var trailingKind: TrailingKind {
+    if questionRequest != nil { return .send }
     if isBusy { return .stop }
     if editing != nil { return .commit }
     return .send
@@ -746,7 +806,10 @@ public struct PromptInputField: View {
   }
 
   private var trailingControl: some View {
-    ZStack {
+    HStack(spacing: 6) {
+      if questionRequest != nil, questionSession.index > 0 {
+        questionBackButton
+      }
       switch trailingKind {
       case .stop:
         controlButton(symbol: "stop.fill", accessibilityLabel: "Stop", action: onStop)
@@ -756,13 +819,87 @@ public struct PromptInputField: View {
           editing?.onCommit(msg)
         }
       case .send:
-        // Grayed out while there's nothing to send.
-        controlButton(symbol: "arrow.up", accessibilityLabel: "Send", isEnabled: sendEnabled) {
-          onSend(takeText())
-        }
+        sendButton
+      }
+      // The agent can still be stopped while it waits on an answer.
+      if questionRequest != nil, isBusy {
+        controlButton(symbol: "stop.fill", accessibilityLabel: "Stop", action: onStop)
       }
     }
-    .frame(width: PromptInputLayout.controlSize, height: PromptInputLayout.controlSize)
+    .frame(minWidth: PromptInputLayout.controlSize, minHeight: PromptInputLayout.controlSize)
+  }
+
+  /// Send, or Next and Submit while answering. One capsule for all three, so the circle stretches
+  /// into the pill instead of swapping for it.
+  private var sendButton: some View {
+    let label = questionPrimaryLabel
+    let isEnabled = label == nil ? sendEnabled : questionCanAdvance
+    return Button {
+      if label == nil {
+        // Grayed out while there's nothing to send.
+        onSend(takeText())
+      } else {
+        advanceQuestion()
+      }
+    } label: {
+      ZStack {
+        if let label {
+          Text(label)
+            .font(.subheadline.weight(.semibold))
+            .contentTransition(.interpolate)
+            .fixedSize()
+            .padding(.horizontal, 16)
+            .transition(sendLabelTransition)
+        } else {
+          Image(systemName: "arrow.up")
+            .frame(width: controlIconSize, height: controlIconSize)
+            .transition(sendLabelTransition)
+        }
+      }
+      .frame(minWidth: controlSize, minHeight: controlSize)
+      .foregroundStyle(isEnabled ? AnyShapeStyle(enabledControlForeground) : AnyShapeStyle(.tertiary))
+      .background {
+        Capsule().fill(isEnabled ? AnyShapeStyle(enabledControlBackground) : AnyShapeStyle(.quaternary))
+      }
+      .contentShape(Capsule())
+      .animation(.snappy(duration: 0.2), value: isEnabled)
+    }
+    .buttonStyle(.plain)
+    .disabled(isEnabled == false)
+    .transition(.scale(scale: 0.6).combined(with: .opacity))
+    .accessibilityLabel(label ?? "Send")
+  }
+
+  /// Leaves quickly, so the question isn't seen squeezed inside the composer as it shrinks back.
+  private var questionPanelTransition: AnyTransition {
+    .asymmetric(
+      insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)),
+      removal: .opacity.combined(with: .blurred).animation(.easeOut(duration: 0.1))
+    )
+  }
+
+  /// The arrow and the label never show together: the old one is gone before the new one fades in.
+  private var sendLabelTransition: AnyTransition {
+    .asymmetric(
+      insertion: .opacity.combined(with: .scale(scale: 0.8)).animation(.smooth(duration: 0.25).delay(0.12)),
+      removal: .opacity.animation(.easeOut(duration: 0.08))
+    )
+  }
+
+  private var questionBackButton: some View {
+    Button {
+      moveQuestion(to: questionSession.index - 1)
+    } label: {
+      Image(systemName: "chevron.left")
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundStyle(.primary)
+        .frame(width: controlSize, height: controlSize)
+        .background(Circle().fill(.quaternary))
+        .contentShape(Circle())
+    }
+    .buttonStyle(.plain)
+    .transition(.scale(scale: 0.6).combined(with: .opacity))
+    .accessibilityLabel("Previous question")
   }
 
   private func controlButton(
@@ -786,6 +923,102 @@ public struct PromptInputField: View {
     .disabled(isEnabled == false)
     .transition(.scale(scale: 0.6).combined(with: .opacity))
     .accessibilityLabel(accessibilityLabel)
+  }
+
+  // MARK: Question
+
+  private var questionRequest: AskUserQuestionRequest? {
+    questionStore.activeRequest
+  }
+
+  /// The question on screen. Until the session catches up with a new request, its first.
+  private var activeQuestion: AskUserQuestion? {
+    guard let questionRequest else { return nil }
+    let index = questionSession.requestID == questionRequest.id ? questionSession.index : 0
+    return questionRequest.questions[min(index, questionRequest.questions.count - 1)]
+  }
+
+  private var isLastQuestion: Bool {
+    guard let questionRequest else { return true }
+    return questionSession.index >= questionRequest.questions.count - 1
+  }
+
+  /// While answering, the field holds the question's typed answer; the draft waits underneath.
+  private var fieldText: Binding<String> {
+    guard let activeQuestion else { return $text }
+    return Binding(
+      get: { questionSession.draft(for: activeQuestion).customAnswer },
+      set: { questionSession.setCustomAnswer($0, for: activeQuestion) }
+    )
+  }
+
+  private var resolvedPlaceholder: String {
+    guard let activeQuestion else { return placeholder }
+    if activeQuestion.allowsCustomAnswer == false { return "Choose an option above" }
+    if activeQuestion.options.isEmpty { return "Type your answer" }
+    return "Type your own answer"
+  }
+
+  private var questionPrimaryLabel: String? {
+    guard questionRequest != nil else { return nil }
+    return isLastQuestion ? "Submit" : "Next"
+  }
+
+  private var questionCanAdvance: Bool {
+    guard let questionRequest, let activeQuestion else { return false }
+    if isLastQuestion { return questionSession.answers(for: questionRequest.questions) != nil }
+    return PromptInputQuestionSession.answer(for: activeQuestion, draft: questionSession.drafts[activeQuestion.id]) != nil
+  }
+
+  /// Picking a single choice moves on by itself, a beat later so the pick is seen landing.
+  private func selectQuestionOption(_ question: AskUserQuestion, _ label: String) {
+    questionAutoAdvanceTask?.cancel()
+    #if os(iOS)
+    // Picking means typing is over; the field also only takes the cleared answer once unfocused.
+    dismissKeyboard()
+    #endif
+    var displaced: String?
+    withAnimation(.snappy(duration: 0.28)) {
+      displaced = questionSession.toggle(label, in: question)
+    }
+    questionSelectionCount += 1
+    // A typed answer the pick replaced goes to the draft rather than being lost.
+    if let displaced {
+      let draft = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      text = draft.isEmpty ? displaced : "\(draft)\n\n\(displaced)"
+    }
+    guard question.multiSelect == false else { return }
+    questionAutoAdvanceTask = Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(200))
+      guard Task.isCancelled == false else { return }
+      advanceQuestion()
+    }
+  }
+
+  /// Next question, or on the last one, sends every answer.
+  private func advanceQuestion() {
+    questionAutoAdvanceTask?.cancel()
+    guard let questionRequest, questionCanAdvance else { return }
+    guard isLastQuestion else {
+      moveQuestion(to: questionSession.index + 1)
+      return
+    }
+    guard let answers = questionSession.answers(for: questionRequest.questions) else { return }
+    #if os(iOS)
+    dismissKeyboard()
+    #endif
+    questionStore.onSubmit(answers)
+  }
+
+  private func moveQuestion(to index: Int) {
+    questionAutoAdvanceTask?.cancel()
+    // The direction lands first, so the question leaving slides the right way too.
+    questionSession.movesForward = index > questionSession.index
+    Task { @MainActor in
+      withAnimation(.smooth(duration: 0.4)) {
+        questionSession.index = index
+      }
+    }
   }
 
   /// Clears the field for a send or a commit and hands back what was in it.
@@ -909,6 +1142,9 @@ struct PromptInputLayout: Layout {
     let control = Self.controlSize
     let hasAdd = subview(.add) != nil
     let controlLane = Self.controlInset + control + 4
+    // Send is a circle, but answering a question it grows into a labelled pill beside Previous.
+    let trailingWidth = max(control, subview(.trailing)?.sizeThatFits(.init(width: nil, height: control)).width ?? control)
+    let trailingLane = Self.controlInset + trailingWidth + 4
     var frames: [PromptInputSlot: CGRect] = [:]
     let height: CGFloat
 
@@ -943,13 +1179,13 @@ struct PromptInputLayout: Layout {
       frames[.accessories] = CGRect(
         x: accessoriesX,
         y: y,
-        width: max(0, width - accessoriesX - controlLane),
+        width: max(0, width - accessoriesX - trailingLane),
         height: Self.rowHeight
       )
       frames[.trailing] = CGRect(
-        x: width - Self.controlInset - control,
+        x: width - Self.controlInset - trailingWidth,
         y: rowMid - control / 2,
-        width: control,
+        width: trailingWidth,
         height: control
       )
       frames[.fullScreenToggle] = CGRect(
@@ -1003,6 +1239,7 @@ private struct StandardPromptInput: View {
   let configuration: PromptInputStyleConfiguration
 
   @Environment(\.chatTheme) private var chatTheme
+  @Environment(\.promptInputQuestion) private var questionStore
 
   private let cornerRadius: CGFloat = 24
   private let bottomInset: CGFloat = 4
@@ -1010,10 +1247,21 @@ private struct StandardPromptInput: View {
   /// The resting pill is only this wide; it widens to the full width when it opens.
   private let compactMaxWidth: CGFloat = 300
 
-  @State private var isExpanded = false
+  @State private var fieldIsExpanded = false
+
+  /// The field reports itself open a frame late; a question opens it in the same frame, so the
+  /// question never lays out at the resting width.
+  private var isExpanded: Bool {
+    fieldIsExpanded || questionStore.activeRequest != nil
+  }
 
   private var surfaceGlass: Glass {
     PromptInputSurface.glass(theme: chatTheme, expanded: isExpanded)
+  }
+
+  /// Corners near the screen's edge follow its curve; the rest keep `cornerRadius`.
+  private var surfaceShape: ConcentricRectangle {
+    ConcentricRectangle(corners: .concentric(minimum: .fixed(cornerRadius)))
   }
 
   var body: some View {
@@ -1029,7 +1277,7 @@ private struct StandardPromptInput: View {
       onSend: configuration.onSend,
       onStop: configuration.onStop
     )
-    .onPreferenceChange(PromptInputExpandedKey.self) { isExpanded = $0 }
+    .onPreferenceChange(PromptInputExpandedKey.self) { fieldIsExpanded = $0 }
     .background {
       // Glass is either clear or fully frosted, with no amount in between; a faded material under
       // the composer's content gives the open composer a little frost.
@@ -1039,10 +1287,12 @@ private struct StandardPromptInput: View {
           .opacity(isExpanded ? PromptInputSurface.openFrost(theme: chatTheme) : 0)
       }
     }
-    .clipShape(.rect(cornerRadius: cornerRadius))
-    .glassEffect(surfaceGlass, in: .rect(cornerRadius: cornerRadius))
+    .clipShape(surfaceShape)
+    .glassEffect(surfaceGlass, in: surfaceShape)
     .frame(maxWidth: isExpanded ? .infinity : compactMaxWidth)
     .animation(.smooth(duration: 0.3), value: isExpanded)
+    // Out here, so the glass grows and shrinks with the question rather than snapping to its size.
+    .animation(.smooth(duration: 0.4), value: questionStore.activeRequest?.id)
     .padding(.bottom, bottomInset)
     .shadow(color: .black.opacity(0.1), radius: 10, x: 0, y: 0)
   }
