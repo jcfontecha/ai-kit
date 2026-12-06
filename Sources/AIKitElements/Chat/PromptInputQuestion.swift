@@ -196,6 +196,7 @@ struct PromptInputQuestionPanel: View {
   let onToggleCollapsed: () -> Void
   let onDismiss: (() -> Void)?
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Namespace private var selectionNamespace
   @State private var bodyHeight: CGFloat = 0
 
@@ -236,7 +237,11 @@ struct PromptInputQuestionPanel: View {
   }
 
   /// The next question drifts in from the side it's on as the last one drifts out the other way.
+  /// With Reduce Motion on, questions crossfade in place.
   private var questionTransition: AnyTransition {
+    if reduceMotion {
+      return .asymmetric(insertion: .opacity, removal: .opacity.combined(with: .yieldsHeight))
+    }
     let drift: CGFloat = session.movesForward ? 40 : -40
     return .asymmetric(
       insertion: .offset(x: drift).combined(with: .opacity).combined(with: .blurred),
@@ -364,10 +369,11 @@ struct PromptInputQuestionPanel: View {
   }
 
   /// Single choice slides one highlight between options; multiple choice lights each one picked.
+  /// With Reduce Motion on, the single-choice highlight fades between options instead of sliding.
   @ViewBuilder
   private func selectionHighlight(for option: AskUserQuestion.Option) -> some View {
     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-    if question.multiSelect {
+    if question.multiSelect || reduceMotion {
       shape.fill(Color.primary.opacity(0.06))
     } else {
       shape.fill(Color.primary.opacity(0.06))
