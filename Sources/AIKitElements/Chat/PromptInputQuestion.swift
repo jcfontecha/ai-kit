@@ -1,0 +1,423 @@
+import SwiftUI
+
+/// One question the agent puts to the user, answered from the composer.
+public struct AskUserQuestion: Identifiable, Hashable, Sendable {
+  public struct Option: Hashable, Sendable {
+    public var label: String
+    public var description: String?
+    /// Shown under the option in a monospaced block, such as a code sample or a layout sketch.
+    public var preview: String?
+
+    public init(_ label: String, description: String? = nil, preview: String? = nil) {
+      self.label = label
+      self.description = description
+      self.preview = preview
+    }
+  }
+
+  public enum Answer: Hashable, Sendable {
+    /// The labels of the options picked, in the order they were picked. Empty when a multi-select
+    /// question is left with nothing checked.
+    case options([String])
+    /// What the user typed instead of picking an option.
+    case text(String)
+  }
+
+  public var id: String
+  /// A short label for the question, shown above it.
+  public var header: String
+  public var question: String
+  public var options: [Option]
+  public var multiSelect: Bool
+  /// Whether the composer's text field can answer instead of the options.
+  public var allowsCustomAnswer: Bool
+
+  public init(
+    id: String,
+    header: String,
+    question: String,
+    options: [Option],
+    multiSelect: Bool = false,
+    allowsCustomAnswer: Bool = true
+  ) {
+    self.id = id
+    self.header = header
+    self.question = question
+    self.options = options
+    self.multiSelect = multiSelect
+    self.allowsCustomAnswer = allowsCustomAnswer
+  }
+}
+
+/// The questions the agent is waiting on, answered together.
+public struct AskUserQuestionRequest: Identifiable, Hashable, Sendable {
+  public var id: String
+  public var questions: [AskUserQuestion]
+
+  public init(id: String, questions: [AskUserQuestion]) {
+    self.id = id
+    self.questions = questions
+  }
+}
+
+public extension View {
+  /// Turns the composer into the answer sheet for `request` while it's non-nil: the question and
+  /// its options open above the text field, the text field takes a typed answer, and send becomes
+  /// Next, then Submit. `onSubmit` gets every answer keyed by question id. With `onDismiss`, the
+  /// request can be closed without answering.
+  func promptInputQuestion(
+    _ request: AskUserQuestionRequest?,
+    onSubmit: @escaping ([String: AskUserQuestion.Answer]) -> Void,
+    onDismiss: (() -> Void)? = nil
+  ) -> some View {
+    environment(
+      \.promptInputQuestion,
+      PromptInputQuestionStore(request: request, onSubmit: onSubmit, onDismiss: onDismiss)
+    )
+  }
+}
+
+struct PromptInputQuestionStore: @unchecked Sendable {
+  var request: AskUserQuestionRequest?
+  var onSubmit: ([String: AskUserQuestion.Answer]) -> Void = { _ in }
+  var onDismiss: (() -> Void)?
+
+  /// The request, when it has a question to show.
+  var activeRequest: AskUserQuestionRequest? {
+    guard let request, request.questions.isEmpty == false else { return nil }
+    return request
+  }
+}
+
+private struct PromptInputQuestionKey: EnvironmentKey {
+  static let defaultValue = PromptInputQuestionStore()
+}
+
+extension EnvironmentValues {
+  var promptInputQuestion: PromptInputQuestionStore {
+    get { self[PromptInputQuestionKey.self] }
+    set { self[PromptInputQuestionKey.self] = newValue }
+  }
+}
+
+// MARK: - Answering
+
+/// Where the user is in a request and what they've answered so far.
+struct PromptInputQuestionSession: Equatable {
+  struct Draft: Equatable {
+    var selectedLabels: [String] = []
+    var customAnswer: String = ""
+  }
+
+  var requestID: String?
+  var index: Int = 0
+  var drafts: [String: Draft] = [:]
+  var movesForward = true
+  var isCollapsed = false
+
+  init(requestID: String? = nil) {
+    self.requestID = requestID
+  }
+
+  func draft(for question: AskUserQuestion) -> Draft {
+    drafts[question.id] ?? Draft()
+  }
+
+  /// A typed answer stands in for the options, so none of them show as picked while there is one.
+  func isSelected(_ label: String, in question: AskUserQuestion) -> Bool {
+    let draft = draft(for: question)
+    if question.allowsCustomAnswer, draft.customAnswer.isBlank == false { return false }
+    return draft.selectedLabels.contains(label)
+  }
+
+  /// The answer to send for one question, or nil while it still needs one. Checking nothing on a
+  /// multi-select question answers "none of these".
+  static func answer(for question: AskUserQuestion, draft: Draft?) -> AskUserQuestion.Answer? {
+    if question.allowsCustomAnswer, let custom = draft?.customAnswer.trimmed, custom.isEmpty == false {
+      return .text(custom)
+    }
+    let offered = Set(question.options.map(\.label))
+    let selected = (draft?.selectedLabels ?? []).filter(offered.contains)
+    if question.multiSelect { return .options(selected) }
+    return selected.first.map { .options([$0]) }
+  }
+
+  /// Every answer keyed by question id, or nil while any question still needs one.
+  func answers(for questions: [AskUserQuestion]) -> [String: AskUserQuestion.Answer]? {
+    var result: [String: AskUserQuestion.Answer] = [:]
+    for question in questions {
+      guard let answer = Self.answer(for: question, draft: drafts[question.id]) else { return nil }
+      result[question.id] = answer
+    }
+    return result
+  }
+
+  /// Picks or unpicks an option. Picking clears the typed answer; whatever was typed is returned
+  /// so it can be kept somewhere instead of lost.
+  mutating func toggle(_ label: String, in question: AskUserQuestion) -> String? {
+    var draft = draft(for: question)
+    let displaced = question.allowsCustomAnswer ? draft.customAnswer.trimmed : ""
+    draft.customAnswer = ""
+    if question.multiSelect {
+      if let existing = draft.selectedLabels.firstIndex(of: label) {
+        draft.selectedLabels.remove(at: existing)
+      } else {
+        draft.selectedLabels.append(label)
+      }
+    } else {
+      draft.selectedLabels = [label]
+    }
+    drafts[question.id] = draft
+    return displaced.isEmpty ? nil : displaced
+  }
+
+  /// Typing an answer drops the options picked.
+  mutating func setCustomAnswer(_ text: String, for question: AskUserQuestion) {
+    guard question.allowsCustomAnswer else { return }
+    var draft = draft(for: question)
+    draft.customAnswer = text
+    if text.isBlank == false { draft.selectedLabels = [] }
+    drafts[question.id] = draft
+  }
+}
+
+private extension String {
+  var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+  var isBlank: Bool { trimmed.isEmpty }
+}
+
+// MARK: - Panel
+
+/// The question, its options and the request's controls, drawn inside the composer above the text.
+struct PromptInputQuestionPanel: View {
+  let request: AskUserQuestionRequest
+  let session: PromptInputQuestionSession
+  let onSelect: (AskUserQuestion, String) -> Void
+  let onToggleCollapsed: () -> Void
+  let onDismiss: (() -> Void)?
+
+  @Namespace private var selectionNamespace
+  @State private var bodyHeight: CGFloat = 0
+
+  /// Past this the question and its options scroll inside the composer.
+  private let maxBodyHeight: CGFloat = 340
+  private let optionInset: CGFloat = 10
+
+  private var question: AskUserQuestion {
+    request.questions[min(session.index, request.questions.count - 1)]
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      headerRow
+      if session.isCollapsed == false {
+        ScrollView {
+          // A container, so the question leaving and the one arriving can transition together.
+          ZStack(alignment: .topLeading) {
+            questionBody
+              .id(question.id)
+              .transition(questionTransition)
+          }
+          // Measured heights land outside the change that caused them, so they animate themselves:
+          // the composer grows open on arrival and eases between questions of different heights.
+          .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            withAnimation(.smooth(duration: 0.4)) { bodyHeight = height }
+          }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(bodyHeight > maxBodyHeight ? .automatic : .hidden)
+        .frame(height: min(bodyHeight, maxBodyHeight))
+        // Wider than the text column, so a picked option's highlight reaches past its indicator.
+        .padding(.horizontal, -optionInset)
+        .transition(.opacity.combined(with: .blurred))
+      }
+    }
+    .padding(.bottom, session.isCollapsed ? 0 : 4)
+  }
+
+  /// The next question drifts in from the side it's on as the last one drifts out the other way.
+  private var questionTransition: AnyTransition {
+    let drift: CGFloat = session.movesForward ? 40 : -40
+    return .asymmetric(
+      insertion: .offset(x: drift).combined(with: .opacity).combined(with: .blurred),
+      removal: .offset(x: -drift).combined(with: .opacity).combined(with: .blurred).combined(with: .yieldsHeight)
+    )
+  }
+
+  // MARK: Header
+
+  private var headerRow: some View {
+    HStack(spacing: 4) {
+      Button(action: onToggleCollapsed) {
+        HStack(spacing: 6) {
+          Text(question.header)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .layoutPriority(1)
+          if session.isCollapsed {
+            Text(question.question)
+              .font(.footnote)
+              .foregroundStyle(.tertiary)
+              .lineLimit(1)
+              .transition(.opacity)
+          }
+          Spacer(minLength: 8)
+          if request.questions.count > 1 {
+            Text("\(session.index + 1) of \(request.questions.count)")
+              .font(.footnote)
+              .monospacedDigit()
+              .foregroundStyle(.tertiary)
+              .contentTransition(.numericText(value: Double(session.index)))
+          }
+          Image(systemName: "chevron.down")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.tertiary)
+            .rotationEffect(.degrees(session.isCollapsed ? 180 : 0))
+            .frame(width: 24, height: 24)
+        }
+        .contentShape(.rect)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(session.isCollapsed ? "Show question" : "Hide question")
+      .accessibilityValue(question.header)
+
+      if let onDismiss {
+        Button(action: onDismiss) {
+          Image(systemName: "xmark")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 24, height: 24)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Dismiss question without answering")
+      }
+    }
+    .frame(minHeight: 24)
+  }
+
+  // MARK: Question
+
+  private var questionBody: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text(LocalizedStringKey(question.question))
+        .font(.body)
+        .foregroundStyle(.primary)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, optionInset)
+
+      VStack(spacing: 2) {
+        ForEach(question.options, id: \.label) { option in
+          optionRow(option)
+        }
+      }
+    }
+  }
+
+  private func optionRow(_ option: AskUserQuestion.Option) -> some View {
+    let isSelected = session.isSelected(option.label, in: question)
+    return Button {
+      onSelect(question, option.label)
+    } label: {
+      HStack(alignment: .firstTextBaseline, spacing: 10) {
+        Image(systemName: indicatorSymbol(isSelected: isSelected))
+          .font(.body)
+          .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+          .contentTransition(.symbolEffect(.replace.downUp))
+          .frame(width: 20)
+
+        VStack(alignment: .leading, spacing: 2) {
+          Text(option.label)
+            .font(.callout.weight(.medium))
+            .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.primary.opacity(0.8)))
+          if let description = option.description, description != option.label {
+            Text(description)
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+          }
+          if let preview = option.preview {
+            Text(preview)
+              .font(.caption.monospaced())
+              .foregroundStyle(.secondary)
+              .padding(8)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: 8))
+              .padding(.top, 4)
+          }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .padding(.vertical, 9)
+      .padding(.horizontal, optionInset)
+      .background {
+        if isSelected {
+          selectionHighlight(for: option)
+        }
+      }
+      .contentShape(.rect(cornerRadius: 14))
+    }
+    .buttonStyle(PromptInputQuestionOptionStyle())
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
+  }
+
+  /// Single choice slides one highlight between options; multiple choice lights each one picked.
+  @ViewBuilder
+  private func selectionHighlight(for option: AskUserQuestion.Option) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+    if question.multiSelect {
+      shape.fill(Color.primary.opacity(0.06))
+    } else {
+      shape.fill(Color.primary.opacity(0.06))
+        .matchedGeometryEffect(id: "selection-\(question.id)", in: selectionNamespace)
+    }
+  }
+
+  private func indicatorSymbol(isSelected: Bool) -> String {
+    if question.multiSelect {
+      return isSelected ? "checkmark.square.fill" : "square"
+    }
+    return isSelected ? "checkmark.circle.fill" : "circle"
+  }
+}
+
+private struct PromptInputQuestionOptionStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .background {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .fill(Color.primary.opacity(configuration.isPressed ? 0.04 : 0))
+      }
+      .scaleEffect(configuration.isPressed ? 0.98 : 1)
+      .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+  }
+}
+
+struct BlurModifier: ViewModifier {
+  let radius: CGFloat
+
+  func body(content: Content) -> some View {
+    content.blur(radius: radius)
+  }
+}
+
+/// Takes no height while leaving, so the container sizes to what's arriving straight away.
+private struct YieldsHeightModifier: ViewModifier {
+  let yields: Bool
+
+  func body(content: Content) -> some View {
+    content.frame(height: yields ? 0 : nil, alignment: .top)
+  }
+}
+
+extension AnyTransition {
+  static var blurred: AnyTransition {
+    .modifier(active: BlurModifier(radius: 6), identity: BlurModifier(radius: 0))
+  }
+
+  fileprivate static var yieldsHeight: AnyTransition {
+    .modifier(active: YieldsHeightModifier(yields: true), identity: YieldsHeightModifier(yields: false))
+  }
+}

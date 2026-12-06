@@ -8,6 +8,7 @@ struct CodingAssistantDemoView: View {
   @State private var composerText: String = ""
   @State private var preferDarkMode: Bool = false
   @State private var simulationTask: Task<Void, Never>?
+  @State private var questionRequest: AskUserQuestionRequest?
 
   var body: some View {
     Conversation(messages: messages, status: status)
@@ -28,8 +29,20 @@ struct CodingAssistantDemoView: View {
           status = .ready
         }
       )
+      .promptInputQuestion(
+        questionRequest,
+        onSubmit: { answers in answerQuestion(answers) },
+        onDismiss: { answerQuestion(nil) }
+      )
       .toolbar {
         ToolbarItemGroup(placement: .automatic) {
+          Button {
+            askQuestion()
+          } label: {
+            Label("Ask Question", systemImage: "questionmark.bubble")
+          }
+          .disabled(status != .ready || questionRequest != nil)
+
           Button {
             startSimulatedCodingTurn(prompt: "Run the test suite and fix any actor isolation warnings in SessionStore.swift")
           } label: {
@@ -48,6 +61,54 @@ struct CodingAssistantDemoView: View {
       .onDisappear {
         simulationTask?.cancel()
       }
+  }
+
+  /// The assistant calls a client-side `ask_user_question` tool and waits for its output.
+  private func askQuestion() {
+    let request = CodingAssistantDemoFixture.cacheQuestions()
+    let turnID = UUID().uuidString
+    messages.append(ChatMessage(
+      id: "assistant-\(turnID)",
+      role: .assistant,
+      parts: [
+        .text(.init(id: "at-\(turnID)", text: "Before I wire the cache in, a few choices only you can make.", state: .done)),
+        .tool(.init(
+          toolCallID: request.id,
+          toolName: "ask_user_question",
+          input: .object(["questions": .array(request.questions.map { .string($0.question) })]),
+          state: .inputAvailable
+        )),
+      ]
+    ))
+    questionRequest = request
+  }
+
+  private func answerQuestion(_ answers: [String: AskUserQuestion.Answer]?) {
+    guard let request = questionRequest else { return }
+    questionRequest = nil
+    let summary: [String] = request.questions.compactMap { question in
+      switch answers?[question.id] {
+      case .options(let labels): "\(question.header): \(labels.isEmpty ? "none" : labels.joined(separator: ", "))"
+      case .text(let text): "\(question.header): \(text)"
+      case nil: nil
+      }
+    }
+    for msgIndex in messages.indices {
+      for partIndex in messages[msgIndex].parts.indices {
+        guard case .tool(var tool) = messages[msgIndex].parts[partIndex], tool.toolCallID == request.id else { continue }
+        tool.output = answers == nil ? .string("Dismissed without an answer") : .array(summary.map { .string($0) })
+        tool.state = .outputAvailable(preliminary: false)
+        messages[msgIndex].parts[partIndex] = .tool(tool)
+      }
+    }
+    let reply = answers == nil
+      ? "No problem — I'll go with the defaults."
+      : "Got it. \(summary.joined(separator: " · "))."
+    messages.append(ChatMessage(
+      id: "assistant-reply-\(request.id)",
+      role: .assistant,
+      parts: [.text(.init(id: "art-\(request.id)", text: reply, state: .done))]
+    ))
   }
 
   private func handleApproval(approvalID: String, approved: Bool, reason: String?) {
@@ -233,6 +294,44 @@ struct CodingAssistantDemoView: View {
 }
 
 private enum CodingAssistantDemoFixture {
+  static func cacheQuestions() -> AskUserQuestionRequest {
+    AskUserQuestionRequest(
+      id: "ask-\(UUID().uuidString)",
+      questions: [
+        AskUserQuestion(
+          id: "store",
+          header: "Storage",
+          question: "Where should `CacheStore` keep entries?",
+          options: [
+            .init("In memory", description: "Fastest. Cleared when the app quits."),
+            .init("SQLite", description: "Survives relaunch. Adds a migration."),
+            .init("File per key", description: "Simple, but slow past a few thousand entries."),
+          ]
+        ),
+        AskUserQuestion(
+          id: "platforms",
+          header: "Platforms",
+          question: "Which targets need the new cache?",
+          options: [
+            .init("iOS"),
+            .init("macOS"),
+            .init("visionOS", description: "Needs the shared app group."),
+          ],
+          multiSelect: true
+        ),
+        AskUserQuestion(
+          id: "eviction",
+          header: "Eviction",
+          question: "How should old entries be evicted?",
+          options: [
+            .init("LRU", description: "Keep the 500 most recent.", preview: "case lru(500)"),
+            .init("TTL", description: "Drop entries after 10 minutes.", preview: "case ttl(.seconds(600))"),
+          ]
+        ),
+      ]
+    )
+  }
+
   static func initialMessages() -> [ChatMessage] {
     [
       ChatMessage(
