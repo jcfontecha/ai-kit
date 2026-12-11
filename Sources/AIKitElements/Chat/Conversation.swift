@@ -316,6 +316,7 @@ public struct Conversation<MessageView: View>: View {
     let message: ChatMessage
 
     @Environment(\.conversationOnEditUserMessage) private var onEditUserMessage
+    @Environment(\.conversationUserMessageQuotes) private var userMessageQuotes
 
     var body: some View {
       switch message.role {
@@ -325,6 +326,9 @@ public struct Conversation<MessageView: View>: View {
           VStack(alignment: .trailing, spacing: 8) {
             if userAttachments(message).isEmpty == false {
               FileAttachmentPreviewRow(attachments: userAttachments(message), alignment: .trailing)
+            }
+            ForEach(Array((userMessageQuotes?(message) ?? []).enumerated()), id: \.offset) { _, quote in
+              UserMessageQuoteCard(quote: quote)
             }
             if userText(message).isEmpty == false {
               UserBubble(text: userText(message))

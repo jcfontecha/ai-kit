@@ -1,12 +1,28 @@
 import SwiftUI
 import AIKit
 
+/// Words cited from the conversation, and what the person has to say about them.
+public struct PromptInputQuote: Equatable, Hashable, Sendable {
+  /// The cited words.
+  public var text: String
+  /// The person's comment on them; empty when they left none.
+  public var comment: String
+  /// The message the words came from, when it has an id.
+  public var messageID: String?
+
+  public init(text: String, comment: String = "", messageID: String? = nil) {
+    self.text = text
+    self.comment = comment
+    self.messageID = messageID
+  }
+}
+
 /// Something attached to the composer's next message: a file, or a quote cited from the
-/// conversation.
+/// conversation with the person's comment on it.
 public struct PromptInputAttachment: Identifiable, Equatable, Sendable {
   public enum Content: Equatable, Sendable {
     case file(ChatFilePart)
-    case quote(String)
+    case quote(PromptInputQuote)
   }
 
   public var id: UUID
@@ -21,8 +37,8 @@ public struct PromptInputAttachment: Identifiable, Equatable, Sendable {
     .init(.file(file))
   }
 
-  public static func quote(_ text: String) -> PromptInputAttachment {
-    .init(.quote(text))
+  public static func quote(_ text: String, comment: String = "", messageID: String? = nil) -> PromptInputAttachment {
+    .init(.quote(PromptInputQuote(text: text, comment: comment, messageID: messageID)))
   }
 
   /// The file, if this is one.
@@ -31,10 +47,10 @@ public struct PromptInputAttachment: Identifiable, Equatable, Sendable {
     return file
   }
 
-  /// The quoted text, if this is a quote.
-  public var quote: String? {
-    guard case let .quote(text) = content else { return nil }
-    return text
+  /// The quote and its comment, if this is a quote.
+  public var quote: PromptInputQuote? {
+    guard case let .quote(quote) = content else { return nil }
+    return quote
   }
 }
 
@@ -48,6 +64,8 @@ struct PromptInputAttachmentChip: View {
   /// Opaque, for a card drawn over the conversation rather than inside the composer's glass.
   var isOpaque = false
   var onRemove: (() -> Void)?
+  /// A quote's card opens its comment for editing.
+  var onEdit: (() -> Void)?
 
   static let height: CGFloat = 52
   static let cardWidth: CGFloat = 150
@@ -73,28 +91,30 @@ struct PromptInputAttachmentChip: View {
   }
 
   var body: some View {
-    content
-      .frame(width: Self.width(for: attachment), height: Self.height)
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(accessibilityLabel)
-      .background {
-        if isOpaque { shape.fill(Color.platformBackground) }
-      }
-      .overlay(alignment: .topTrailing) {
-        if let onRemove {
-          Button(action: onRemove) {
-            Image(systemName: "xmark")
-              .font(.system(size: 8, weight: .bold))
-              .foregroundStyle(.white)
-              .frame(width: 16, height: 16)
-              .background(.black.opacity(0.55), in: Circle())
-              .padding(4)
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel("Remove \(name)")
+    editable(
+      content
+        .frame(width: Self.width(for: attachment), height: Self.height)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+    )
+    .background {
+      if isOpaque { shape.fill(Color.platformBackground) }
+    }
+    .overlay(alignment: .topTrailing) {
+      if let onRemove {
+        Button(action: onRemove) {
+          Image(systemName: "xmark")
+            .font(.system(size: 8, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 16, height: 16)
+            .background(.black.opacity(0.55), in: Circle())
+            .padding(4)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Remove \(name)")
       }
+    }
   }
 
   @ViewBuilder
@@ -118,18 +138,41 @@ struct PromptInputAttachmentChip: View {
           .lineLimit(1)
         }
       }
-    case .quote(let text):
+    case .quote(let quote):
       card {
         HStack(spacing: 7) {
           RoundedRectangle(cornerRadius: 1)
             .fill(Color.aikitBlockquoteBar)
             .frame(width: 2)
-          Text(text)
-            .font(.caption)
-            .lineLimit(2)
+          VStack(alignment: .leading, spacing: 1) {
+            Text(quote.text)
+              .font(.caption)
+              .lineLimit(quote.comment.isEmpty ? 2 : 1)
+            if quote.comment.isEmpty == false {
+              Text(quote.comment)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+          }
         }
         .fixedSize(horizontal: false, vertical: true)
       }
+    }
+  }
+
+  /// A tap on the card edits its comment, when it has one to edit. Without, the card leaves taps to
+  /// whatever it sits in (the resting peek opens the composer).
+  @ViewBuilder
+  private func editable(_ card: some View) -> some View {
+    if let onEdit {
+      card
+        .contentShape(shape)
+        .onTapGesture(perform: onEdit)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Edits your comment")
+    } else {
+      card
     }
   }
 
@@ -158,7 +201,8 @@ struct PromptInputAttachmentChip: View {
   }
 
   var accessibilityLabel: String {
-    if let quote = attachment.quote { "Quote: \(quote)" } else { name }
+    guard let quote = attachment.quote else { return name }
+    return quote.comment.isEmpty ? "Quote: \(quote.text)" : "Quote: \(quote.text). Your comment: \(quote.comment)"
   }
 
   /// "Photo", the file's name, or "Quote".

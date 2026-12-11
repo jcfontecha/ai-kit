@@ -76,10 +76,11 @@ final class OpenRouterChatStore {
     chat.replaceUserMessage(messageID: messageID, text: body.isEmpty ? nil : body, files: files)
   }
 
-  /// The message with each cited quote ahead of it as a Markdown block quote.
+  /// The message with each cited quote ahead of it as a Markdown block quote, its comment under it.
   private static func messageText(_ text: String, quoting attachments: [PromptInputAttachment]) -> String {
     let quotes = attachments.compactMap(\.quote).map { quote in
-      quote.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
+      let quoted = quote.text.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
+      return quote.comment.isEmpty ? quoted : "\(quoted)\n\n\(quote.comment)"
     }
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     return (quotes + [trimmed]).filter { $0.isEmpty == false }.joined(separator: "\n\n")

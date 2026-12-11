@@ -960,11 +960,14 @@ private enum AssistantMeasuredDurationCache {
   }
 }
 
-private func assistantCopyText(_ parts: [ChatMessagePart]) -> String {
+/// The message's words: each text part is its own block (a tool call or a step came between them), so they join as
+/// paragraphs.
+func assistantCopyText(_ parts: [ChatMessagePart]) -> String {
   parts.compactMap { part in
     guard case let .text(text) = part else { return nil }
-    return text.text
-  }.joined()
+    let trimmed = text.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
+  }.joined(separator: "\n\n")
 }
 
 private func copyToPasteboard(_ text: String) {

@@ -57,9 +57,6 @@ struct SimpleChatDemoView: View {
         .assistantMessageOnRegenerate { messageID in
           store.regenerate(messageID: messageID)
         }
-        .assistantMessageOnCite { quote, _ in
-          attachments.append(.quote(quote))
-        }
         .chatComposer(
           text: $text,
           status: store.status,

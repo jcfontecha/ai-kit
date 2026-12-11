@@ -28,9 +28,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   composer shows them as cards peeking out from behind its top edge; tapping one opens it.
 - `assistantMessageOnCite(_:)`: adds Cite to a reply's context menu and hands back its text, to
   attach as a quote.
+- Cite with a comment: given `attachments`, `chatComposer` offers Cite on replies. Cite opens a
+  comment step in the composer, and Attach adds one quote holding the cited words and the comment.
+  Tapping an attached quote edits its comment.
+- `PromptInputQuote`: a quote's text, the person's comment, and the message it came from.
+- `conversationUserMessageQuotes(_:)`: draws the quotes a sent message cited, with their comments,
+  above its bubble.
+- `onPromptInputCitingChange(_:)`: tells a host when the composer starts or stops taking a comment.
 
 ### Changed
 
+- `PromptInputAttachment.Content.quote` carries a `PromptInputQuote` instead of a `String`.
+  `PromptInputAttachment.quote(_:comment:messageID:)` still builds one from text.
+- Cite takes a reply's words without their Markdown marks. Cite and Copy keep a reply's paragraphs
+  apart instead of running them together.
+- `promptInputAccessory` panels take taps on every row; a panel taller than the composer's bar no
+  longer loses its top rows to the conversation.
 - `TranscriptionRequest` gains `mediaType` and `providerOptions`; `SpeechRequest` gains
   `providerOptions` (additive).
 - The composer is one surface: `+` moved inside it, and it rests as a single-line pill that opens

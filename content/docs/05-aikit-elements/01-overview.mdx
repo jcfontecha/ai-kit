@@ -93,14 +93,16 @@ Conversation(messages: chat.messages, status: chat.status)
 
 ### Attachments
 
-Pass the composer a binding to its attachments: files (`.file(ChatFilePart)`) and quoted text
-(`.quote(String)`). Adding one doesn't open the composer or raise the keyboard. At rest, smaller
-copies of the attachments peek out from behind the composer's top edge, the newest in front;
-tapping one opens the composer, which lays them out above the text with a remove button on each.
-Sending is up to you: hand the files to `ChatStore` and put quotes in the text, as Markdown
-quotes for example.
+Pass the composer a binding to its attachments: files (`.file(ChatFilePart)`) and quotes
+(`.quote(PromptInputQuote)`, the cited text with the person's comment on it). Adding one doesn't
+open the composer or raise the keyboard. At rest, smaller copies of the attachments peek out from
+behind the composer's top edge, the newest in front; tapping one opens the composer, which lays them
+out above the text with a remove button on each.
 
-`assistantMessageOnCite` adds Cite to the context menu of a reply, next to Copy:
+Given `attachments`, a reply's context menu offers Cite next to Copy. Cite turns the composer into a
+comment step: the quoted words above an optional comment, and Attach in place of Send. Attach adds one
+quote holding both; tapping an attached quote opens the step again to edit its comment. A Cite quote
+is plain text, without the reply's Markdown marks.
 
 ```swift
 @State private var attachments: [PromptInputAttachment] = []
@@ -113,8 +115,20 @@ Conversation(messages: chat.messages, status: chat.status)
     onSend: send,
     onStop: stop
   )
-  .assistantMessageOnCite { text, _ in attachments.append(.quote(text)) }
 ```
+
+Sending is up to you: hand the files to `ChatStore`, and send each quote's `text` and `comment` the way
+your server reads them (Markdown quotes in the text, or the message's metadata). To draw what a sent
+message cited above its bubble, return its quotes from `conversationUserMessageQuotes`:
+
+```swift
+Conversation(messages: chat.messages, status: chat.status)
+  .conversationUserMessageQuotes { message in quotes(sentWith: message) }
+```
+
+`assistantMessageOnCite` replaces Cite's comment step with your own handler.
+`onPromptInputCitingChange` tells you when the composer starts or stops taking a comment, so a
+button you lay over its trailing slot can step aside for Attach.
 
 ## AssistantMessage
 
