@@ -99,7 +99,21 @@ public enum SnapshotTesting {
         return
       }
 
-      XCTAssertEqual(pngData, expected, file: file, line: line)
+      // Keep what was rendered, so a failure on a machine you can't see (CI) can be looked at.
+      let failurePath = repositoryRoot(snapshotPath: snapshotPath)
+        .appendingPathComponent(".build/snapshot-failures", isDirectory: true)
+        .appendingPathComponent(snapshotPath.lastPathComponent, isDirectory: false)
+      try FileManager.default.createDirectory(
+        at: failurePath.deletingLastPathComponent(),
+        withIntermediateDirectories: true
+      )
+      try pngData.write(to: failurePath, options: [.atomic])
+
+      XCTFail(
+        "Snapshot differs from \(snapshotPath.path). Rendered image: \(failurePath.path)",
+        file: file,
+        line: line
+      )
     } catch {
       XCTFail("Snapshot error: \(error)", file: file, line: line)
     }
@@ -199,14 +213,17 @@ public enum SnapshotTesting {
     }
 
     // Optional marker file for recording without env vars (useful in sandboxed runners).
-    // Repo root is inferred from the resolved `.../Tests/__Snapshots__/...` path.
-    let root = snapshotPath
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-
+    let root = repositoryRoot(snapshotPath: snapshotPath)
     return FileManager.default.fileExists(atPath: root.appendingPathComponent(".aikit_snapshot_record").path)
+  }
+
+  /// Inferred from the resolved `.../Tests/__Snapshots__/<TestFile>/<snapshot>` path.
+  private static func repositoryRoot(snapshotPath: URL) -> URL {
+    snapshotPath
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
   }
 
   private static func pngPixelsApproximatelyEqual(_ a: Data, _ b: Data) throws -> Bool {
