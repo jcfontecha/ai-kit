@@ -18,11 +18,18 @@ public extension SnapshotTesting {
     testName: String = #function,
     line: UInt = #line
   ) {
-    let renderer = ImageRenderer(content: view)
-    renderer.proposedSize = .init(size)
-    renderer.scale = scale
+    func render() -> CGImage? {
+      let renderer = ImageRenderer(content: view)
+      renderer.proposedSize = .init(size)
+      renderer.scale = scale
+      return renderer.cgImage
+    }
 
-    guard let cgImage = renderer.cgImage else {
+    // The first Liquid Glass view a process renders comes out blank, so without a throwaway render
+    // a snapshot would depend on which tests ran before it.
+    _ = render()
+
+    guard let cgImage = render() else {
       XCTFail("Failed to render SwiftUI view snapshot.", file: file, line: line)
       return
     }
