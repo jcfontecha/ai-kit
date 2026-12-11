@@ -69,6 +69,51 @@ final class PromptInputCitationTests: XCTestCase {
     XCTAssertEqual(PromptInputQuote.plainText(fromMarkdown: "First line\nSecond line"), "First line\nSecond line")
   }
 
+  func testCiteQuotesBlocksWithoutTheirMarks() {
+    let markdown = """
+      ## Summary
+
+      Open on the result.
+
+      - One **hook**
+      - Two
+        - Nested
+
+      1. First
+      2. Second
+
+      > A line they said
+
+      ---
+
+      ```swift
+      let take = 3
+      ```
+      """
+    XCTAssertEqual(PromptInputQuote.plainText(fromMarkdown: markdown), """
+      Summary
+
+      Open on the result.
+
+      • One hook
+      • Two
+        • Nested
+
+      1. First
+      2. Second
+
+      A line they said
+
+      let take = 3
+      """)
+  }
+
+  func testCiteQuotesATableRowByRow() {
+    XCTAssertEqual(
+      PromptInputQuote.plainText(fromMarkdown: "| Title | Views |\n|---|---|\n| Day Zero | 12k |"),
+      "Title | Views\nDay Zero | 12k")
+  }
+
   func testAMessagesTextPartsJoinAsParagraphs() {
     let parts: [ChatMessagePart] = [
       .text(.init(id: "t1", text: "Here's the plan. ", state: .done)),

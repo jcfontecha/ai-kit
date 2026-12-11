@@ -4,12 +4,75 @@ import AIKit
 // MARK: - Citing
 
 extension PromptInputQuote {
-  /// Markdown as a reader sees it: the words without their marks (`**`, links' targets), line breaks kept. Cite
-  /// quotes what the message says, not how it was written.
+  /// Markdown as a reader sees it: the words without their marks (`**`, `##`, `>`, fences, links' targets), each
+  /// block on its own line, list items with a bullet or their number, line breaks kept. Cite quotes what the message
+  /// says, not how it was written.
   static func plainText(fromMarkdown markdown: String) -> String {
-    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    guard let attributed = try? AttributedString(markdown: markdown, options: options) else { return markdown }
-    return String(attributed.characters)
+    guard let attributed = try? AttributedString(markdown: markdown) else { return markdown }
+    var text = ""
+    var previous: [PresentationIntent.IntentType] = []
+    for run in attributed.runs {
+      let blocks = run.presentationIntent?.components ?? []
+      if blocks.first?.kind == .thematicBreak { continue }
+      if blocks.first?.identity != previous.first?.identity {
+        while text.last?.isNewline == true { text.removeLast() }
+        if text.isEmpty == false { text += separator(between: previous, and: blocks) }
+        text += lead(of: blocks, after: previous)
+      }
+      let isSoftBreak = run.inlinePresentationIntent?.contains(.softBreak) == true
+      text += isSoftBreak ? "\n" : String(attributed[run.range].characters)
+      previous = blocks
+    }
+    return text.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// Cells of one row share a line, rows of a table and items of a list sit on their own lines, and anything else
+  /// starts a new paragraph.
+  private static func separator(
+    between previous: [PresentationIntent.IntentType],
+    and next: [PresentationIntent.IntentType]
+  ) -> String {
+    func shared(_ isKind: (PresentationIntent.Kind) -> Bool) -> Bool {
+      guard let identity = next.last(where: { isKind($0.kind) })?.identity else { return false }
+      return previous.last(where: { isKind($0.kind) })?.identity == identity
+    }
+    if shared(\.isTableRow) { return " | " }
+    if shared(\.isTable) || shared(\.isList) { return "\n" }
+    return "\n\n"
+  }
+
+  /// What a block starts with: a list item's bullet or number, or the indent of a later paragraph in the same item.
+  private static func lead(
+    of blocks: [PresentationIntent.IntentType],
+    after previous: [PresentationIntent.IntentType]
+  ) -> String {
+    guard let index = blocks.firstIndex(where: \.kind.isListItem),
+          case .listItem(let ordinal) = blocks[index].kind else { return "" }
+    let indent = String(repeating: "  ", count: blocks.filter(\.kind.isListItem).count - 1)
+    guard blocks[index].identity != previous.first(where: \.kind.isListItem)?.identity else { return indent + "  " }
+    let isOrdered = blocks.dropFirst(index + 1).first?.kind == .orderedList
+    return indent + (isOrdered ? "\(ordinal). " : "• ")
+  }
+}
+
+private extension PresentationIntent.Kind {
+  var isListItem: Bool {
+    if case .listItem = self { return true }
+    return false
+  }
+
+  var isList: Bool { self == .orderedList || self == .unorderedList }
+
+  var isTable: Bool {
+    if case .table = self { return true }
+    return false
+  }
+
+  var isTableRow: Bool {
+    switch self {
+    case .tableRow, .tableHeaderRow: true
+    default: false
+    }
   }
 }
 
