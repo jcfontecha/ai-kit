@@ -419,6 +419,7 @@ public struct PromptInputField: View {
   @Environment(\.chatSheetKeepsExpandedOnSend) private var chatSheetKeepsExpandedOnSend
   @Environment(\.chatTheme) private var chatTheme
   @Environment(\.promptInputAddMenu) private var addMenu
+  @Environment(\.promptInputRestingControl) private var restingControl
   @Environment(\.promptInputModelPicker) private var modelPicker
   @Environment(\.promptInputCustomHeader) private var customHeader
   @Environment(\.promptInputQuestion) private var questionStore
@@ -517,7 +518,7 @@ public struct PromptInputField: View {
         }
         .accessibilityHidden(isDictating)
         .layoutValue(key: PromptInputSlotKey.self, value: .field)
-      if (showsAddButton || isDictating), questionRequest == nil {
+      if (showsAddButton || isDictating || showsRestingControl), questionRequest == nil {
         leadingControl
           .layoutValue(key: PromptInputSlotKey.self, value: .add)
       }
@@ -834,7 +835,13 @@ public struct PromptInputField: View {
     PromptInputAddButton(menu: addMenu)
   }
 
-  /// `+`, which turns a quarter of the way round into the × that cancels a dictation.
+  /// The resting control stands in for `+` until the composer opens or dictates.
+  private var showsRestingControl: Bool {
+    restingControl != nil && isExpanded == false && isDictating == false
+  }
+
+  /// `+`, which turns a quarter of the way round into the × that cancels a dictation. At rest a
+  /// host's resting control can stand in its place.
   private var leadingControl: some View {
     ZStack {
       if showsAddButton {
@@ -842,8 +849,12 @@ public struct PromptInputField: View {
           .disabled(isLocked || isDictating)
           .rotationEffect(.degrees(isDictating ? 45 : 0))
           .scaleEffect(isDictating ? 0.85 : 1)
-          .opacity(isDictating || isFullScreen ? 0 : 1)
-          .accessibilityHidden(isDictating)
+          .opacity(isDictating || isFullScreen || showsRestingControl ? 0 : 1)
+          .accessibilityHidden(isDictating || showsRestingControl)
+      }
+      if showsRestingControl, let restingControl {
+        restingControl
+          .transition(.opacity)
       }
       if isDictating {
         dictationCancelButton
