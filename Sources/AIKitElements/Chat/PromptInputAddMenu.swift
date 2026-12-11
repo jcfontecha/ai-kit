@@ -150,6 +150,9 @@ enum PromptInputPhotoLoader {
 struct PromptInputAddButton: View {
   let menu: AnyView?
 
+  /// Dims `+` when there's no menu for it to open.
+  static let unavailableOpacity = 0.45
+
   #if os(iOS)
   /// Handed on to the menu, which is drawn outside this view's hierarchy.
   @Environment(\.self) private var environment
@@ -184,7 +187,7 @@ struct PromptInputAddButton: View {
       #endif
     } else {
       icon
-        .opacity(0.45)
+        .opacity(Self.unavailableOpacity)
         .accessibilityLabel("Add")
         .accessibilityAddTraits(.isButton)
     }

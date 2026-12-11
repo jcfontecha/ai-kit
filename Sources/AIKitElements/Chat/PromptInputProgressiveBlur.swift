@@ -160,7 +160,10 @@ final class PromptInputProgressiveBlurView: UIView {
     // straight ramp looks like the blur snapping in and out.
     let strength = pow(min(max(progress, 0), 1), 2)
     for (index, slice) in slices.enumerated() {
-      slice.animator.fractionComplete = peak * CGFloat(index + 1) / steps * strength
+      let fraction = peak * CGFloat(index + 1) / steps * strength
+      slice.animator.fractionComplete = fraction
+      // Paused at 0, the effect's animation draws its end, the full material, not its start.
+      slice.view.isHidden = fraction == 0
     }
   }
 

@@ -6,6 +6,7 @@ import AppKit
 #endif
 
 import AIKit
+import AIKitApple
 import AIKitElements
 
 struct SimpleChatDemoView: View {
@@ -79,6 +80,7 @@ struct SimpleChatDemoView: View {
           onStop: { store.stop() }
         )
         .promptInputAddMenu { DemoAddMenu(attachments: $attachments) }
+        .promptInputDictation(apple.transcription())
 
       if store.messages.isEmpty {
         Text("Start a conversation")

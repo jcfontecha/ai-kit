@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import AIKit
 
@@ -421,6 +422,8 @@ public struct PromptInputField: View {
   @Environment(\.promptInputModelPicker) private var modelPicker
   @Environment(\.promptInputCustomHeader) private var customHeader
   @Environment(\.promptInputQuestion) private var questionStore
+  @Environment(\.promptInputDictationModel) private var dictationModel
+  @Environment(\.openURL) private var openURL
 
   private let controlSize: CGFloat = 30
   private let controlIconSize: CGFloat = 16
@@ -440,6 +443,32 @@ public struct PromptInputField: View {
   @State private var questionSession = PromptInputQuestionSession()
   @State private var questionAutoAdvanceTask: Task<Void, Never>?
   @State private var questionSelectionCount = 0
+  @State private var dictation = PromptInputDictation()
+  /// The press on the microphone (or on send, recording) under way.
+  @State private var micPress: MicPress?
+  @GestureState private var micIsPressed = false
+  @State private var micPressLocation: CGPoint = .zero
+  @State private var holdTask: Task<Void, Never>?
+  @State private var composerWidth: CGFloat = 0
+  /// Bumped when a transcript lands in the draft, so the text view takes it even while editing.
+  @State private var dictationInsertions = 0
+  /// The draft with a transcript in it, until `text` reads it back: the text view is only told
+  /// to take the draft once it can see it.
+  @State private var dictatedDraft: String?
+  @State private var dictationStarts = 0
+  @State private var showsMicrophoneAccessAlert = false
+
+  private enum MicPress {
+    /// The press started the recording; held past the delay, letting go sends.
+    case recording
+    /// A press on send while recording hands-free.
+    case sending
+    case ignored
+  }
+
+  /// Held this long, the microphone records only while pressed.
+  private let holdDelay: Duration = .milliseconds(300)
+  private static let coordinateSpace = "PromptInputField"
 
   public init(
     text: Binding<String>,
@@ -466,27 +495,40 @@ public struct PromptInputField: View {
   }
 
   public var body: some View {
-    PromptInputLayout(isExpanded: isExpanded, fillsHeight: isFullScreen) {
+    PromptInputLayout(isExpanded: isExpanded, fillsHeight: isFullScreen, isDictating: isDictating) {
       if editing != nil || attachments.isEmpty == false || customHeader.isPresent || questionRequest != nil {
         header
           .disabled(isLocked)
+          .opacity(isDictating ? 0 : 1)
+          .accessibilityHidden(isDictating)
           // A question leaves with the whole header, so the header carries its quick exit.
           .transition(questionRequest != nil ? questionPanelTransition : .opacity)
           .layoutValue(key: PromptInputSlotKey.self, value: .header)
       }
       composerField
         .disabled(isLocked || activeQuestion?.allowsCustomAnswer == false)
+        // Hidden, not removed, while dictating: the text view keeps focus and the keyboard stays up.
+        // Covered rather than `allowsHitTesting(false)`, which takes the focus away.
+        .opacity(isDictating ? 0 : 1)
+        .overlay {
+          if isDictating { Color.clear.contentShape(.rect) }
+        }
+        .accessibilityHidden(isDictating)
         .layoutValue(key: PromptInputSlotKey.self, value: .field)
-      if showsAddButton, questionRequest == nil {
-        addButton
-          .disabled(isLocked)
-          .opacity(isFullScreen ? 0 : 1)
+      if (showsAddButton || isDictating), questionRequest == nil {
+        leadingControl
           .layoutValue(key: PromptInputSlotKey.self, value: .add)
       }
       accessories
         .disabled(isLocked || questionRequest != nil)
-        .opacity(isExpanded && isFullScreen == false && questionRequest == nil ? 1 : 0)
+        .opacity(isExpanded && isDictating == false && isFullScreen == false && questionRequest == nil ? 1 : 0)
+        .accessibilityHidden(isDictating)
         .layoutValue(key: PromptInputSlotKey.self, value: .accessories)
+      if isDictating {
+        PromptInputDictationWaveform(dictation: dictation)
+          .transition(.opacity)
+          .layoutValue(key: PromptInputSlotKey.self, value: .waveform)
+      }
       trailingControl
         .layoutValue(key: PromptInputSlotKey.self, value: .trailing)
       if showsFullScreenToggle {
@@ -494,13 +536,46 @@ public struct PromptInputField: View {
           .layoutValue(key: PromptInputSlotKey.self, value: .fullScreenToggle)
       }
     }
+    .coordinateSpace(.named(Self.coordinateSpace))
+    .onGeometryChange(for: CGFloat.self, of: \.size.width) { composerWidth = $0 }
     .animation(.smooth(duration: 0.3), value: isExpanded)
     .animation(.smooth(duration: 0.35), value: isFullScreen)
     .preference(key: PromptInputExpandedKey.self, value: isExpanded)
+    .preference(key: PromptInputDictationPromptKey.self, value: dictationPrompt)
     .animation(.snappy(duration: 0.2), value: trailingKind)
     .animation(.snappy(duration: 0.2), value: showsFullScreenToggle)
     .animation(.smooth(duration: 0.4), value: questionRequest?.id)
+    .animation(.snappy(duration: 0.2), value: dictation.cancelsOnRelease)
     .sensoryFeedback(.selection, trigger: questionSelectionCount)
+    .sensoryFeedback(.impact(weight: .medium), trigger: dictationStarts)
+    .sensoryFeedback(.selection, trigger: dictation.cancelsOnRelease) { _, _ in dictation.isHolding }
+    .sensoryFeedback(.error, trigger: dictation.failures)
+    .onChange(of: micIsPressed) { _, isPressed in
+      guard isPressed == false, micPress != nil else { return }
+      // The press ended without `onEnded`, taken by the system: whatever was recording carries on
+      // hands-free.
+      micPress = nil
+      holdTask?.cancel()
+      guard dictation.isHolding else { return }
+      withAnimation(.smooth(duration: 0.3)) {
+        dictation.isHolding = false
+        dictation.cancelsOnRelease = false
+      }
+    }
+    .onChange(of: dictationModel == nil) { _, isGone in
+      if isGone { cancelDictation() }
+    }
+    .onChange(of: text) { _, newValue in
+      guard let draft = dictatedDraft else { return }
+      dictatedDraft = nil
+      if newValue == draft { dictationInsertions += 1 }
+    }
+    .alert("Microphone access is off", isPresented: $showsMicrophoneAccessAlert) {
+      Button("Open Settings", action: openMicrophoneSettings)
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("Allow microphone access in Settings to dictate.")
+    }
     .onChange(of: questionRequest?.id, initial: true) { _, newID in
       questionAutoAdvanceTask?.cancel()
       questionSession = PromptInputQuestionSession(requestID: newID)
@@ -527,6 +602,7 @@ public struct PromptInputField: View {
     }
     .onDisappear {
       questionAutoAdvanceTask?.cancel()
+      cancelDictation()
       focusTask?.cancel()
       focusTask = nil
       internalFocusRequestID = 0
@@ -681,7 +757,7 @@ public struct PromptInputField: View {
       contentHeight: $iOSTextContentHeight,
       maxVisibleLines: 8,
       fillsHeight: isFullScreen,
-      textSource: activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id)" } ?? "draft",
+      textSource: activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id)" } ?? "draft:\(dictationInsertions)",
       focusRequestToken: resolvedFocusRequestToken,
       onPasteImages: onPasteImages,
       onEditingChanged: { isEditing in
@@ -720,7 +796,8 @@ public struct PromptInputField: View {
 
   private var showsFullScreenToggle: Bool {
     #if os(iOS)
-    isFullScreen || (isExpanded && iOSTextContentHeight > bodyLineHeight * fullScreenToggleLineThreshold + 1)
+    isDictating == false
+      && (isFullScreen || (isExpanded && iOSTextContentHeight > bodyLineHeight * fullScreenToggleLineThreshold + 1))
     #else
     false
     #endif
@@ -753,6 +830,281 @@ public struct PromptInputField: View {
 
   private var addButton: some View {
     PromptInputAddButton(menu: addMenu)
+  }
+
+  /// `+`, which turns a quarter of the way round into the × that cancels a dictation.
+  private var leadingControl: some View {
+    ZStack {
+      if showsAddButton {
+        addButton
+          .disabled(isLocked || isDictating)
+          .rotationEffect(.degrees(isDictating ? 45 : 0))
+          .scaleEffect(isDictating ? 0.85 : 1)
+          .opacity(isDictating || isFullScreen ? 0 : 1)
+          .accessibilityHidden(isDictating)
+      }
+      if isDictating {
+        dictationCancelButton
+          .transition(.modifier(
+            active: PromptInputTurn(degrees: -45, opacity: 0),
+            identity: PromptInputTurn(degrees: 0, opacity: 1)
+          ))
+      }
+    }
+    .frame(width: PromptInputLayout.controlSize, height: PromptInputLayout.controlSize)
+  }
+
+  private var dictationCancelButton: some View {
+    let cancels = dictation.cancelsOnRelease
+    return Button(action: cancelDictation) {
+      Image(systemName: "plus")
+        .font(.system(size: 18, weight: .regular))
+        .rotationEffect(.degrees(45))
+        .scaleEffect(0.85)
+        .foregroundStyle(cancels ? AnyShapeStyle(Color.red) : AnyShapeStyle(.primary))
+        .frame(width: 32, height: 32)
+        .background {
+          Circle().fill(cancels ? AnyShapeStyle(Color.red.opacity(0.22)) : AnyShapeStyle(.quaternary))
+        }
+        .contentShape(.circle)
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("Cancel dictation")
+  }
+
+  // MARK: Dictation
+
+  private var isDictating: Bool {
+    dictation.isActive
+  }
+
+  /// The microphone shows where send would, for a new message with no question waiting.
+  private var showsMicrophone: Bool {
+    dictationModel != nil && trailingKind == .send && questionRequest == nil
+  }
+
+  /// The microphone wears the `+` button's color, dimmed with it when `+` has no menu.
+  private var microphoneOpacity: Double {
+    addMenu == nil && showsAddButton ? PromptInputAddButton.unavailableOpacity : 1
+  }
+
+  /// With a microphone, send only shows once there's something to send.
+  private var showsSendButton: Bool {
+    isDictating == false && (showsMicrophone == false || sendEnabled)
+  }
+
+  private var dictationPrompt: PromptInputDictationPrompt? {
+    if dictation.isHolding { return dictation.cancelsOnRelease ? .releaseToCancel : .releaseToSend }
+    if dictation.phase == .failed { return .transcriptionFailed }
+    return nil
+  }
+
+  /// The microphone at rest, and send while recording: one control, so a finger held on the
+  /// microphone keeps its press as it turns into send.
+  private var dictationControl: some View {
+    let cancels = dictation.cancelsOnRelease
+    let isSending = dictation.phase == .transcribing(.send)
+    return ZStack {
+      Image(systemName: "mic")
+        .font(.system(size: 18, weight: .regular))
+        .foregroundStyle(.primary)
+        .scaleEffect(isDictating ? 0.5 : 1)
+        .opacity(isDictating ? 0 : microphoneOpacity)
+      ZStack {
+        if isSending {
+          PromptInputDictationSpinner()
+        } else {
+          Image(systemName: "arrow.up")
+            .frame(width: controlIconSize, height: controlIconSize)
+        }
+      }
+      .foregroundStyle(cancels ? AnyShapeStyle(.primary) : AnyShapeStyle(enabledControlForeground))
+      .frame(width: controlSize, height: controlSize)
+      .background {
+        Circle().fill(cancels ? AnyShapeStyle(.quaternary) : AnyShapeStyle(enabledControlBackground))
+      }
+      .scaleEffect(isDictating ? 1 : 0.4)
+      .opacity(isDictating ? 1 : 0)
+    }
+    .frame(width: PromptInputLayout.controlSize, height: PromptInputLayout.controlSize)
+    .contentShape(.circle)
+    .gesture(micGesture)
+    .accessibilityRepresentation {
+      Button(isDictating ? "Send" : "Dictate") {
+        if isDictating {
+          finishDictation(.send)
+        } else {
+          beginDictation(holdable: false)
+        }
+      }
+    }
+  }
+
+  private var dictationStopButton: some View {
+    let isInserting = dictation.phase == .transcribing(.insert)
+    let isTranscribing = if case .transcribing = dictation.phase { true } else { false }
+    return Button {
+      finishDictation(.insert)
+    } label: {
+      ZStack {
+        if isInserting {
+          PromptInputDictationSpinner()
+        } else {
+          Image(systemName: "stop.fill")
+            .font(.system(size: 12, weight: .semibold))
+            .opacity(isTranscribing ? 0.4 : 1)
+        }
+      }
+      .foregroundStyle(.primary)
+      .frame(width: controlSize, height: controlSize)
+      .background(Circle().fill(.quaternary))
+      .contentShape(.circle)
+    }
+    .buttonStyle(.plain)
+    .disabled(isTranscribing)
+    .transition(.scale(scale: 0.6).combined(with: .opacity))
+    .accessibilityLabel("Stop dictating")
+  }
+
+  /// Down on the microphone starts recording at once, so the first word isn't lost; whether the
+  /// press was a tap (record hands-free) or a hold (record until let go) is settled later.
+  private var micGesture: some Gesture {
+    DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpace))
+      .updating($micIsPressed) { _, isPressed, _ in isPressed = true }
+      .onChanged { value in
+        micPressLocation = value.location
+        if micPress == nil {
+          beginMicPress()
+        }
+        updateCancelsOnRelease()
+      }
+      .onEnded { value in
+        endMicPress(translation: value.translation)
+      }
+  }
+
+  private func beginMicPress() {
+    switch dictation.phase {
+    case .idle:
+      micPress = beginDictation(holdable: true) ? .recording : .ignored
+    case .recording, .failed:
+      micPress = .sending
+    case .transcribing:
+      micPress = .ignored
+    }
+  }
+
+  private func endMicPress(translation: CGSize) {
+    let press = micPress
+    micPress = nil
+    holdTask?.cancel()
+    switch press {
+    case .recording:
+      // Let go before the hold delay, it was a tap: the recording carries on hands-free.
+      guard dictation.isHolding else { return }
+      if dictation.cancelsOnRelease {
+        cancelDictation()
+      } else {
+        finishDictation(.send)
+      }
+    case .sending:
+      // Like a button, sliding well off send lets go without sending.
+      guard hypot(translation.width, translation.height) < 44 else { return }
+      finishDictation(.send)
+    case .ignored, nil:
+      break
+    }
+  }
+
+  /// Holding, the left half of the composer is where letting go cancels.
+  private func updateCancelsOnRelease() {
+    guard micPress == .recording, dictation.isHolding else { return }
+    let cancels = micPressLocation.x < composerWidth / 2
+    guard cancels != dictation.cancelsOnRelease else { return }
+    dictation.cancelsOnRelease = cancels
+  }
+
+  /// Starts recording if the microphone is allowed; asks for it the first time. Returns whether
+  /// it's recording now.
+  @discardableResult
+  private func beginDictation(holdable: Bool) -> Bool {
+    switch AVAudioApplication.shared.recordPermission {
+    case .granted:
+      break
+    case .undetermined:
+      // The permission alert takes the press, so once allowed, the recording is hands-free.
+      Task { @MainActor in
+        if await AVAudioApplication.requestRecordPermission() {
+          beginDictation(holdable: false)
+        }
+      }
+      return false
+    case .denied:
+      showsMicrophoneAccessAlert = true
+      return false
+    @unknown default:
+      return false
+    }
+    do {
+      try withAnimation(.smooth(duration: 0.3)) {
+        try dictation.start()
+      }
+    } catch {
+      return false
+    }
+    dictationStarts += 1
+    guard holdable else { return true }
+    holdTask?.cancel()
+    holdTask = Task { @MainActor in
+      try? await Task.sleep(for: holdDelay)
+      guard Task.isCancelled == false, micPress == .recording, dictation.phase == .recording else { return }
+      withAnimation(.smooth(duration: 0.3)) {
+        dictation.isHolding = true
+        updateCancelsOnRelease()
+      }
+    }
+    return true
+  }
+
+  private func finishDictation(_ outcome: PromptInputDictationOutcome) {
+    guard let dictationModel else { return }
+    holdTask?.cancel()
+    withAnimation(.smooth(duration: 0.3)) {
+      dictation.finish(outcome, with: dictationModel) { transcript in
+        withAnimation(.smooth(duration: 0.35)) {
+          dictation.reset()
+          deliverDictation(transcript, outcome)
+        }
+      }
+    }
+  }
+
+  /// The transcript goes after the draft; sent, if that's what the dictation was for and anything
+  /// was heard.
+  private func deliverDictation(_ transcript: String, _ outcome: PromptInputDictationOutcome) {
+    let draft = PromptInputDictation.appending(transcript, to: text)
+    guard draft != text else { return }
+    text = draft
+    switch outcome {
+    case .insert: dictatedDraft = draft
+    case .send: onSend(takeText())
+    }
+  }
+
+  private func cancelDictation() {
+    holdTask?.cancel()
+    guard isDictating else { return }
+    withAnimation(.smooth(duration: 0.3)) {
+      dictation.cancel()
+    }
+  }
+
+  private func openMicrophoneSettings() {
+    #if os(iOS)
+    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+    #elseif os(macOS)
+    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") { openURL(url) }
+    #endif
   }
 
   private var accessories: some View {
@@ -810,6 +1162,12 @@ public struct PromptInputField: View {
       if questionRequest != nil, questionSession.index > 0 {
         questionBackButton
       }
+      if isDictating {
+        dictationStopButton
+      }
+      if showsMicrophone || isDictating {
+        dictationControl
+      }
       switch trailingKind {
       case .stop:
         controlButton(symbol: "stop.fill", accessibilityLabel: "Stop", action: onStop)
@@ -819,7 +1177,9 @@ public struct PromptInputField: View {
           editing?.onCommit(msg)
         }
       case .send:
-        sendButton
+        if showsSendButton {
+          sendButton
+        }
       }
       // The agent can still be stopped while it waits on an answer.
       if questionRequest != nil, isBusy {
@@ -866,6 +1226,9 @@ public struct PromptInputField: View {
     }
     .buttonStyle(.plain)
     .disabled(isEnabled == false)
+    // In a lane as wide as the row's controls, so beside the microphone the circle keeps the same
+    // gap from the edge as from the bottom.
+    .frame(minWidth: PromptInputLayout.controlSize)
     .transition(.scale(scale: 0.6).combined(with: .opacity))
     .accessibilityLabel(label ?? "Send")
   }
@@ -1061,7 +1424,7 @@ struct PromptInputExpandedKey: PreferenceKey {
 // MARK: - Layout
 
 private enum PromptInputSlot {
-  case header, field, add, accessories, trailing, fullScreenToggle
+  case header, field, add, accessories, waveform, trailing, fullScreenToggle
 }
 
 private struct PromptInputSlotKey: LayoutValueKey {
@@ -1074,8 +1437,12 @@ private struct PromptInputSlotKey: LayoutValueKey {
 struct PromptInputLayout: Layout {
   var isExpanded: Bool
   var fillsHeight: Bool
+  /// One row of cancel, waveform, stop and send, whichever arrangement it came from. The bar keeps
+  /// that arrangement's bottom row in place: the composer folds down onto it and unfolds from it.
+  var isDictating: Bool = false
 
   static let controlSize: CGFloat = 36
+  private static let waveformHeight: CGFloat = 22
   static let toggleSize: CGFloat = 28
   /// Controls sit this far in from the surface edge.
   private static let controlInset: CGFloat = 6
@@ -1122,7 +1489,36 @@ struct PromptInputLayout: Layout {
     var frames: [PromptInputSlot: CGRect] = [:]
     let height: CGFloat
 
-    if isExpanded {
+    if isDictating {
+      height = Self.collapsedHeight
+      let mid = height / 2
+      frames[.add] = CGRect(x: Self.controlInset, y: mid - control / 2, width: control, height: control)
+      frames[.trailing] = CGRect(
+        x: width - Self.controlInset - trailingWidth,
+        y: mid - control / 2,
+        width: trailingWidth,
+        height: control
+      )
+      frames[.waveform] = CGRect(
+        x: controlLane,
+        y: mid - Self.waveformHeight / 2,
+        width: max(0, width - controlLane - trailingLane),
+        height: Self.waveformHeight
+      )
+      // Hidden underneath, where they'll be when the composer unfolds again.
+      let textWidth = width - Self.textInset * 2
+      let fieldHeight = subview(.field)?.sizeThatFits(.init(width: textWidth, height: nil)).height ?? 0
+      frames[.field] = CGRect(x: Self.textInset, y: mid - fieldHeight / 2, width: textWidth, height: fieldHeight)
+      let accessoriesX = hasAdd ? Self.controlInset + control + 2 : Self.textInset - 6
+      frames[.accessories] = CGRect(
+        x: accessoriesX,
+        y: mid - Self.rowHeight / 2,
+        width: max(0, width - accessoriesX - trailingLane),
+        height: Self.rowHeight
+      )
+      frames[.header] = CGRect(x: Self.textInset, y: 0, width: textWidth, height: 0)
+      frames[.fullScreenToggle] = CGRect(x: width - 10 - Self.toggleSize, y: 8, width: Self.toggleSize, height: Self.toggleSize)
+    } else if isExpanded {
       var y = Self.textTop
       let hasToggle = subview(.fullScreenToggle) != nil
       let textWidth = width - Self.textInset * 2
@@ -1162,6 +1558,13 @@ struct PromptInputLayout: Layout {
         width: trailingWidth,
         height: control
       )
+      // A dictation's waveform fades out in the bottom row it was recorded in.
+      frames[.waveform] = CGRect(
+        x: controlLane,
+        y: rowMid - Self.waveformHeight / 2,
+        width: max(0, width - controlLane - trailingLane),
+        height: Self.waveformHeight
+      )
       frames[.fullScreenToggle] = CGRect(
         x: width - 10 - Self.toggleSize,
         y: 8,
@@ -1184,6 +1587,12 @@ struct PromptInputLayout: Layout {
         y: mid - control / 2,
         width: control,
         height: control
+      )
+      frames[.waveform] = CGRect(
+        x: controlLane,
+        y: mid - Self.waveformHeight / 2,
+        width: max(0, width - controlLane - trailingLane),
+        height: Self.waveformHeight
       )
       // Hidden while collapsed; parked where they appear so they fade in without travelling.
       let accessoriesX = hasAdd ? Self.controlInset + control + 2 : Self.textInset - 6
@@ -1214,6 +1623,7 @@ private struct StandardPromptInput: View {
 
   @Environment(\.chatTheme) private var chatTheme
   @Environment(\.promptInputQuestion) private var questionStore
+  @Environment(\.promptInputDictationModel) private var dictationModel
 
   private let cornerRadius: CGFloat = 24
   private let bottomInset: CGFloat = 4
@@ -1222,6 +1632,7 @@ private struct StandardPromptInput: View {
   private let compactInset: CGFloat = 12
 
   @State private var fieldIsExpanded = false
+  @State private var dictationPrompt: PromptInputDictationPrompt?
 
   /// The field reports itself open a frame late; a question opens it in the same frame, so the
   /// question never lays out at the resting width.
@@ -1229,9 +1640,11 @@ private struct StandardPromptInput: View {
     fieldIsExpanded || questionStore.activeRequest != nil
   }
 
-  /// Corners near the screen's edge follow its curve; the rest keep `cornerRadius`.
-  private var surfaceShape: ConcentricRectangle {
-    ConcentricRectangle(corners: .concentric(minimum: .fixed(cornerRadius)))
+  /// A plain rounded rectangle, not a `ConcentricRectangle`: pressed, the interactive glass draws
+  /// its highlight in a concentric shape resolved with rounder corners, a second surface inside
+  /// the glass.
+  private var surfaceShape: RoundedRectangle {
+    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
   }
 
   var body: some View {
@@ -1248,6 +1661,9 @@ private struct StandardPromptInput: View {
       onStop: configuration.onStop
     )
     .onPreferenceChange(PromptInputExpandedKey.self) { fieldIsExpanded = $0 }
+    .onPreferenceChange(PromptInputDictationPromptKey.self) { prompt in
+      withAnimation(.smooth(duration: 0.3)) { dictationPrompt = prompt }
+    }
     .clipShape(surfaceShape)
     .glassEffect(PromptInputSurface.glass(theme: chatTheme), in: surfaceShape)
     .padding(.horizontal, isExpanded ? 0 : compactInset)
@@ -1256,6 +1672,12 @@ private struct StandardPromptInput: View {
     .animation(.smooth(duration: 0.4), value: questionStore.activeRequest?.id)
     .padding(.bottom, bottomInset)
     .shadow(color: .black.opacity(0.1), radius: 10, x: 0, y: 0)
+    // Behind the composer, so its glass sits on the blur.
+    .background {
+      if dictationModel != nil {
+        PromptInputDictationPromptView(prompt: dictationPrompt)
+      }
+    }
   }
 }
 
@@ -1509,6 +1931,8 @@ private struct ChatComposerModifier: ViewModifier {
   @State private var scrollToLatestRequest: Int = 0
   /// The accessory whose panel is open, if any.
   @State private var expandedAccessoryID: UUID?
+  /// Holding the microphone, "Release to send" takes the scroll-to-latest arrow's place.
+  @State private var isHoldingToDictate = false
 
   private var accessoryIsExpanded: Bool { expandedAccessoryID != nil }
 
@@ -1534,6 +1958,9 @@ private struct ChatComposerModifier: ViewModifier {
       // Opening the composer folds the accessory's panel away.
       .onPreferenceChange(PromptInputExpandedKey.self) { composerIsOpen in
         if composerIsOpen { collapseAccessory() }
+      }
+      .onPreferenceChange(PromptInputDictationPromptKey.self) { prompt in
+        isHoldingToDictate = prompt?.blursBehind == true
       }
     }
     .animation(.smooth(duration: 0.3), value: accessories.map(\.id))
@@ -1603,7 +2030,7 @@ private struct ChatComposerModifier: ViewModifier {
           }
       }
       .overlay(alignment: .bottom) {
-        if showsScrollToLatestButton, isAtLatestForScrollButton == false, accessoryIsExpanded == false {
+        if showsScrollToLatestButton, isAtLatestForScrollButton == false, accessoryIsExpanded == false, isHoldingToDictate == false {
           Button {
             scrollToLatestRequest += 1
           } label: {
@@ -1621,6 +2048,7 @@ private struct ChatComposerModifier: ViewModifier {
         }
       }
       .animation(.easeInOut(duration: 0.2), value: isAtLatestForScrollButton)
+      .animation(.easeInOut(duration: 0.2), value: isHoldingToDictate)
     #else
     content
       // `safeAreaInset` reserves the bar's height in the scroll view's bottom content inset;
@@ -1647,7 +2075,7 @@ private struct ChatComposerModifier: ViewModifier {
           }
       }
       .overlay(alignment: .bottom) {
-        if showsScrollToLatestButton, isAtLatestForScrollButton == false, accessoryIsExpanded == false {
+        if showsScrollToLatestButton, isAtLatestForScrollButton == false, accessoryIsExpanded == false, isHoldingToDictate == false {
           Button {
             scrollToLatestRequest += 1
           } label: {
@@ -1665,6 +2093,7 @@ private struct ChatComposerModifier: ViewModifier {
         }
       }
       .animation(.easeInOut(duration: 0.2), value: isAtLatestForScrollButton)
+      .animation(.easeInOut(duration: 0.2), value: isHoldingToDictate)
     #endif
   }
 

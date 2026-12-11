@@ -6,6 +6,7 @@ import AppKit
 #endif
 
 import AIKit
+import AIKitApple
 import AIKitElements
 
 struct BottomBarChatDemoView: View {
@@ -95,6 +96,7 @@ struct BottomBarChatDemoView: View {
           }
         )
         .promptInputAddMenu { DemoAddMenu(attachments: $attachments) }
+        .promptInputDictation(apple.transcription())
         .promptInputModelPicker(DemoModels.all, selection: $modelSelection)
 
       if store.messages.isEmpty {
