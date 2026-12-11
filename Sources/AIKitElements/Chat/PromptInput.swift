@@ -560,6 +560,7 @@ public struct PromptInputField: View {
     .animation(.smooth(duration: 0.35), value: isFullScreen)
     .preference(key: PromptInputExpandedKey.self, value: isExpanded)
     .preference(key: PromptInputFocusedKey.self, value: isFocused)
+    .preference(key: PromptInputDictatingKey.self, value: isDictating)
     .preference(key: PromptInputDictationPromptKey.self, value: dictationPrompt)
     .animation(.snappy(duration: 0.2), value: trailingKind)
     .animation(.snappy(duration: 0.2), value: showsFullScreenToggle)
@@ -1541,11 +1542,27 @@ struct PromptInputFocusedKey: PreferenceKey {
   }
 }
 
+/// Whether the composer is dictating (`onPromptInputDictationChange`).
+struct PromptInputDictatingKey: PreferenceKey {
+  static var defaultValue: Bool { false }
+
+  static func reduce(value: inout Bool, nextValue: () -> Bool) {
+    value = value || nextValue()
+  }
+}
+
 public extension View {
   /// Calls `action` as the field of the composer inside this view gains or loses the keyboard. It
   /// answers for that field alone, whatever else on screen starts editing.
   func onPromptInputFocusChange(_ action: @escaping (Bool) -> Void) -> some View {
     onPreferenceChange(PromptInputFocusedKey.self) { action($0) }
+  }
+
+  /// Calls `action` as the composer inside this view starts or stops dictating, held or hands-free.
+  /// While it dictates, its row holds dictation's own controls (cancel, stop, send), so a host that
+  /// lays something over the resting composer can step aside.
+  func onPromptInputDictationChange(_ action: @escaping (Bool) -> Void) -> some View {
+    onPreferenceChange(PromptInputDictatingKey.self) { action($0) }
   }
 }
 
