@@ -81,16 +81,20 @@ final class PromptInputDictation {
     #endif
     let url = FileManager.default.temporaryDirectory
       .appending(path: "aikit-dictation-\(UUID().uuidString).m4a")
-    let recorder = try AVAudioRecorder(url: url, settings: [
-      AVFormatIDKey: kAudioFormatMPEG4AAC,
-      AVSampleRateKey: 16_000,
-      AVNumberOfChannelsKey: 1,
-      AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-    ])
-    recorder.isMeteringEnabled = true
-    guard recorder.record() else {
+    let recorder: AVAudioRecorder
+    do {
+      recorder = try AVAudioRecorder(url: url, settings: [
+        AVFormatIDKey: kAudioFormatMPEG4AAC,
+        AVSampleRateKey: 16_000,
+        AVNumberOfChannelsKey: 1,
+        AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+      ])
+      recorder.isMeteringEnabled = true
+      guard recorder.record() else { throw PromptInputDictationError.microphoneUnavailable }
+    } catch {
+      // Not recording after all: hand the session back so other apps' audio resumes.
       deactivateAudioSession()
-      throw PromptInputDictationError.microphoneUnavailable
+      throw error
     }
     self.recorder = recorder
     levels = []

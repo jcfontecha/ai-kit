@@ -449,6 +449,8 @@ public struct PromptInputField: View {
   @GestureState private var micIsPressed = false
   @State private var micPressLocation: CGPoint = .zero
   @State private var holdTask: Task<Void, Never>?
+  /// Waiting on the microphone permission alert; cancelled if the dictation goes away meanwhile.
+  @State private var permissionTask: Task<Void, Never>?
   @State private var composerWidth: CGFloat = 0
   /// Bumped when a transcript lands in the draft, so the text view takes it even while editing.
   @State private var dictationInsertions = 0
@@ -1033,10 +1035,11 @@ public struct PromptInputField: View {
       break
     case .undetermined:
       // The permission alert takes the press, so once allowed, the recording is hands-free.
-      Task { @MainActor in
-        if await AVAudioApplication.requestRecordPermission() {
-          beginDictation(holdable: false)
-        }
+      permissionTask?.cancel()
+      permissionTask = Task { @MainActor in
+        let isAllowed = await AVAudioApplication.requestRecordPermission()
+        guard isAllowed, Task.isCancelled == false else { return }
+        beginDictation(holdable: false)
       }
       return false
     case .denied:
@@ -1093,6 +1096,7 @@ public struct PromptInputField: View {
 
   private func cancelDictation() {
     holdTask?.cancel()
+    permissionTask?.cancel()
     guard isDictating else { return }
     withAnimation(.smooth(duration: 0.3)) {
       dictation.cancel()
