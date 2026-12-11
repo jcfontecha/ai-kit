@@ -42,6 +42,10 @@ private struct PromptInputAddMenuKey: EnvironmentKey {
   static var defaultValue: AnyView? { nil }
 }
 
+private struct PromptInputRestingControlKey: EnvironmentKey {
+  static var defaultValue: AnyView? { nil }
+}
+
 extension EnvironmentValues {
   var promptInputModelPicker: PromptInputModelPickerConfiguration? {
     get { self[PromptInputModelPickerKey.self] }
@@ -51,6 +55,11 @@ extension EnvironmentValues {
   var promptInputAddMenu: AnyView? {
     get { self[PromptInputAddMenuKey.self] }
     set { self[PromptInputAddMenuKey.self] = newValue }
+  }
+
+  var promptInputRestingControl: AnyView? {
+    get { self[PromptInputRestingControlKey.self] }
+    set { self[PromptInputRestingControlKey.self] = newValue }
   }
 }
 
@@ -70,6 +79,13 @@ public extension View {
   /// composer's own style; each button closes it.
   func promptInputAddMenu<MenuContent: View>(@ViewBuilder _ content: () -> MenuContent) -> some View {
     environment(\.promptInputAddMenu, AnyView(content()))
+  }
+
+  /// A control in the `+` button's place while the field doesn't have the keyboard (at rest, or
+  /// holding a draft), such as a button that opens the whole conversation from a composer standing
+  /// on its own. `+` takes the place back while the field has the keyboard.
+  func promptInputRestingControl<Control: View>(@ViewBuilder _ control: () -> Control) -> some View {
+    environment(\.promptInputRestingControl, AnyView(control()))
   }
 }
 

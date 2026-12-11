@@ -419,6 +419,7 @@ public struct PromptInputField: View {
   @Environment(\.chatSheetKeepsExpandedOnSend) private var chatSheetKeepsExpandedOnSend
   @Environment(\.chatTheme) private var chatTheme
   @Environment(\.promptInputAddMenu) private var addMenu
+  @Environment(\.promptInputRestingControl) private var restingControl
   @Environment(\.promptInputModelPicker) private var modelPicker
   @Environment(\.promptInputCustomHeader) private var customHeader
   @Environment(\.promptInputQuestion) private var questionStore
@@ -517,7 +518,7 @@ public struct PromptInputField: View {
         }
         .accessibilityHidden(isDictating)
         .layoutValue(key: PromptInputSlotKey.self, value: .field)
-      if (showsAddButton || isDictating), questionRequest == nil {
+      if (showsAddButton || isDictating || showsRestingControl), questionRequest == nil {
         leadingControl
           .layoutValue(key: PromptInputSlotKey.self, value: .add)
       }
@@ -543,6 +544,7 @@ public struct PromptInputField: View {
     .animation(.smooth(duration: 0.3), value: isExpanded)
     .animation(.smooth(duration: 0.35), value: isFullScreen)
     .preference(key: PromptInputExpandedKey.self, value: isExpanded)
+    .preference(key: PromptInputFocusedKey.self, value: isFocused)
     .preference(key: PromptInputDictationPromptKey.self, value: dictationPrompt)
     .animation(.snappy(duration: 0.2), value: trailingKind)
     .animation(.snappy(duration: 0.2), value: showsFullScreenToggle)
@@ -834,7 +836,14 @@ public struct PromptInputField: View {
     PromptInputAddButton(menu: addMenu)
   }
 
-  /// `+`, which turns a quarter of the way round into the × that cancels a dictation.
+  /// The resting control stands in for `+` while the field doesn't have the keyboard, a draft or
+  /// not, and isn't dictating.
+  private var showsRestingControl: Bool {
+    restingControl != nil && isFocused == false && isDictating == false
+  }
+
+  /// `+`, which turns a quarter of the way round into the × that cancels a dictation. At rest a
+  /// host's resting control can stand in its place.
   private var leadingControl: some View {
     ZStack {
       if showsAddButton {
@@ -842,8 +851,12 @@ public struct PromptInputField: View {
           .disabled(isLocked || isDictating)
           .rotationEffect(.degrees(isDictating ? 45 : 0))
           .scaleEffect(isDictating ? 0.85 : 1)
-          .opacity(isDictating || isFullScreen ? 0 : 1)
-          .accessibilityHidden(isDictating)
+          .opacity(isDictating || isFullScreen || showsRestingControl ? 0 : 1)
+          .accessibilityHidden(isDictating || showsRestingControl)
+      }
+      if showsRestingControl, let restingControl {
+        restingControl
+          .transition(.opacity)
       }
       if isDictating {
         dictationCancelButton
@@ -1425,6 +1438,23 @@ struct PromptInputExpandedKey: PreferenceKey {
   }
 }
 
+/// Whether the field has the keyboard (`onPromptInputFocusChange`).
+struct PromptInputFocusedKey: PreferenceKey {
+  static var defaultValue: Bool { false }
+
+  static func reduce(value: inout Bool, nextValue: () -> Bool) {
+    value = value || nextValue()
+  }
+}
+
+public extension View {
+  /// Calls `action` as the field of the composer inside this view gains or loses the keyboard. It
+  /// answers for that field alone, whatever else on screen starts editing.
+  func onPromptInputFocusChange(_ action: @escaping (Bool) -> Void) -> some View {
+    onPreferenceChange(PromptInputFocusedKey.self) { action($0) }
+  }
+}
+
 // MARK: - Layout
 
 private enum PromptInputSlot {
@@ -1676,10 +1706,12 @@ private struct StandardPromptInput: View {
     .animation(.smooth(duration: 0.4), value: questionStore.activeRequest?.id)
     .padding(.bottom, bottomInset)
     .shadow(color: .black.opacity(0.1), radius: 10, x: 0, y: 0)
-    // Behind the composer, so its glass sits on the blur.
+    // Behind the composer, so its glass sits on the blur. There only while it shows something: the
+    // blur's paused animators kept under every resting composer stall XCTest's wait for an idle app.
     .background {
-      if dictationModel != nil {
+      if dictationModel != nil, dictationPrompt != nil {
         PromptInputDictationPromptView(prompt: dictationPrompt)
+          .transition(.opacity)
       }
     }
   }
