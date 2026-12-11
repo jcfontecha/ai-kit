@@ -9,6 +9,9 @@ struct CodingAssistantDemoView: View {
   @State private var preferDarkMode: Bool = false
   @State private var simulationTask: Task<Void, Never>?
   @State private var questionRequest: AskUserQuestionRequest?
+  @State private var subagents: [DemoSubagent] = []
+  @State private var todos: [DemoTodo] = []
+  @State private var subagentTask: Task<Void, Never>?
 
   var body: some View {
     Conversation(messages: messages, status: status)
@@ -34,6 +37,16 @@ struct CodingAssistantDemoView: View {
         onSubmit: { answers in answerQuestion(answers) },
         onDismiss: { answerQuestion(nil) }
       )
+      .promptInputAccessory(isPresented: todos.isEmpty == false) {
+        DemoTodosPill(todos: todos)
+      } content: {
+        DemoTodosList(todos: todos)
+      }
+      .promptInputAccessory(isPresented: subagents.isEmpty == false) {
+        DemoSubagentsPill(subagents: subagents)
+      } content: {
+        DemoSubagentsList(subagents: subagents)
+      }
       .toolbar {
         ToolbarItemGroup(placement: .automatic) {
           Button {
@@ -42,6 +55,12 @@ struct CodingAssistantDemoView: View {
             Label("Ask Question", systemImage: "questionmark.bubble")
           }
           .disabled(status != .ready || questionRequest != nil)
+
+          Button {
+            runSubagents()
+          } label: {
+            Label("Run Subagents", systemImage: "person.2")
+          }
 
           Button {
             startSimulatedCodingTurn(prompt: "Run the test suite and fix any actor isolation warnings in SessionStore.swift")
@@ -60,7 +79,53 @@ struct CodingAssistantDemoView: View {
       .preferredColorScheme(preferDarkMode ? .dark : .light)
       .onDisappear {
         simulationTask?.cancel()
+        subagentTask?.cancel()
       }
+  }
+
+  /// A todo list worked top to bottom, and four subagents that finish one by one; one stops to
+  /// ask for input on the way.
+  private func runSubagents() {
+    subagentTask?.cancel()
+    todos = [
+      .init(id: "read", title: "Read SessionStore.swift", status: .inProgress),
+      .init(id: "actor", title: "Move the cache into an actor", status: .pending),
+      .init(id: "callers", title: "Update call sites", status: .pending),
+      .init(id: "tests", title: "Run the test suite", status: .pending),
+      .init(id: "rebase", title: "Rebase onto main", status: .pending),
+    ]
+    subagents = [
+      .init(id: "auth", title: "Audit auth flow", status: .working),
+      .init(id: "schema", title: "Migrate schema", status: .working),
+      .init(id: "tests", title: "Write SessionStore tests", status: .working),
+      .init(id: "callers", title: "Find callers of observe()", status: .working),
+    ]
+    subagentTask = Task { @MainActor in
+      let steps: [(String, DemoSubagent.Status)] = [
+        ("callers", .done), ("schema", .needsInput), ("auth", .done),
+        ("schema", .working), ("tests", .done), ("schema", .done),
+      ]
+      for (id, status) in steps {
+        try? await Task.sleep(for: .seconds(4))
+        guard Task.isCancelled == false else { return }
+        withAnimation {
+          if let index = subagents.firstIndex(where: { $0.id == id }) {
+            subagents[index].status = status
+          }
+          // Each step also finishes the current todo and starts the next.
+          if let current = todos.firstIndex(where: { $0.status == .inProgress }) {
+            todos[current].status = .done
+            if current + 1 < todos.count { todos[current + 1].status = .inProgress }
+          }
+        }
+      }
+      try? await Task.sleep(for: .seconds(4))
+      guard Task.isCancelled == false else { return }
+      withAnimation {
+        subagents = []
+        todos = []
+      }
+    }
   }
 
   /// The assistant calls a client-side `ask_user_question` tool and waits for its output.
@@ -531,5 +596,156 @@ private enum CodingAssistantDemoFixture {
   NavigationStack {
     CodingAssistantDemoView()
       .navigationTitle("Coding Assistant")
+  }
+}
+
+struct DemoSubagent: Identifiable {
+  enum Status { case working, needsInput, done }
+
+  let id: String
+  let title: String
+  var status: Status
+}
+
+/// The accessory's pill: how many of the turn's subagents are still at work.
+private struct DemoSubagentsPill: View {
+  let subagents: [DemoSubagent]
+
+  private var working: Int { subagents.count { $0.status != .done } }
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Image(systemName: "person.2.fill")
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+      if working == 0 {
+        Text("\(subagents.count) done")
+      } else {
+        Text("\(working) of \(subagents.count)")
+          .contentTransition(.numericText())
+        Text("working")
+          .foregroundStyle(.secondary)
+          .workingShimmer()
+      }
+    }
+  }
+}
+
+/// The unfolded panel: one row per subagent.
+private struct DemoSubagentsList: View {
+  let subagents: [DemoSubagent]
+
+  var body: some View {
+    VStack(spacing: 0) {
+      ForEach(subagents) { subagent in
+        if subagent.id != subagents.first?.id {
+          Divider().padding(.leading, 34)
+        }
+        HStack(spacing: 10) {
+          statusGlyph(subagent.status)
+            .frame(width: 14)
+          Text(subagent.title)
+            .foregroundStyle(subagent.status == .done ? .secondary : .primary)
+            .lineLimit(1)
+          Spacer(minLength: 8)
+          Text(detail(subagent.status))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 10)
+        .frame(height: 44)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func statusGlyph(_ status: DemoSubagent.Status) -> some View {
+    switch status {
+    case .working:
+      ProgressView().controlSize(.mini)
+    case .needsInput:
+      Circle().fill(.orange).frame(width: 7, height: 7)
+    case .done:
+      Image(systemName: "checkmark")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  private func detail(_ status: DemoSubagent.Status) -> String {
+    switch status {
+    case .working: "Working"
+    case .needsInput: "Needs you"
+    case .done: "Done"
+    }
+  }
+}
+
+struct DemoTodo: Identifiable {
+  enum Status { case pending, inProgress, done }
+
+  let id: String
+  let title: String
+  var status: Status
+}
+
+/// The todos' pill: how far through the list the agent is.
+private struct DemoTodosPill: View {
+  let todos: [DemoTodo]
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Image(systemName: "list.bullet.clipboard.fill")
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+      Text("\(todos.count { $0.status == .done }) of \(todos.count)")
+        .contentTransition(.numericText())
+      Text("done")
+        .foregroundStyle(.secondary)
+    }
+  }
+}
+
+/// The unfolded todo list.
+private struct DemoTodosList: View {
+  let todos: [DemoTodo]
+
+  var body: some View {
+    VStack(spacing: 0) {
+      ForEach(todos) { todo in
+        if todo.id != todos.first?.id {
+          Divider().padding(.leading, 34)
+        }
+        HStack(spacing: 10) {
+          statusGlyph(todo.status)
+            .frame(width: 14)
+          Text(todo.title)
+            .strikethrough(todo.status == .done)
+            .foregroundStyle(todo.status == .done ? .secondary : .primary)
+            .lineLimit(1)
+          Spacer(minLength: 0)
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 10)
+        .frame(height: 44)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func statusGlyph(_ status: DemoTodo.Status) -> some View {
+    switch status {
+    case .pending:
+      Circle()
+        .strokeBorder(.tertiary, lineWidth: 1.2)
+        .frame(width: 12, height: 12)
+    case .inProgress:
+      ProgressView().controlSize(.mini)
+    case .done:
+      Image(systemName: "checkmark")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+    }
   }
 }

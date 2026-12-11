@@ -1043,8 +1043,9 @@ public struct PromptInputField: View {
 /// The composer's glass, shared with the controls that float beside it: the system's regular
 /// glass, the same at rest and open, in light and dark. A theme tint colors it.
 enum PromptInputSurface {
-  static func glass(theme: ChatTheme) -> Glass {
-    .regular.tint(theme.composer.surfaceTint).interactive()
+  static func glass(theme: ChatTheme, interactive: Bool = true) -> Glass {
+    let glass = Glass.regular.tint(theme.composer.surfaceTint)
+    return interactive ? glass.interactive() : glass
   }
 }
 
@@ -1500,9 +1501,65 @@ private struct ChatComposerModifier: ViewModifier {
   let onStop: () -> Void
   let expandedBottomBar: AnyView?
 
+  @Environment(\.promptInputAccessories) private var accessories
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   @State private var measuredHeight: CGFloat = 0
   @State private var isAtLatestForScrollButton: Bool = true
   @State private var scrollToLatestRequest: Int = 0
+  /// The accessory whose panel is open, if any.
+  @State private var expandedAccessoryID: UUID?
+
+  private var accessoryIsExpanded: Bool { expandedAccessoryID != nil }
+
+  /// The accessories' pills, if there are any, above the composer.
+  private var composerStack: some View {
+    VStack(spacing: 8) {
+      if accessories.isEmpty == false {
+        PromptInputAccessoryRow(accessories: accessories, expandedID: $expandedAccessoryID)
+          .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .bottom)))
+      }
+      PromptInput(
+        text: $text,
+        status: status,
+        placeholder: placeholder,
+        attachments: attachments,
+        editing: editing,
+        focusRequestID: focusRequestID,
+        onPasteImages: onPasteImages,
+        onSend: onSend,
+        onStop: onStop,
+        expandedBottomBar: expandedBottomBar
+      )
+      // Opening the composer folds the accessory's panel away.
+      .onPreferenceChange(PromptInputExpandedKey.self) { composerIsOpen in
+        if composerIsOpen { collapseAccessory() }
+      }
+    }
+    .animation(.smooth(duration: 0.3), value: accessories.map(\.id))
+    .onChange(of: accessories.map(\.id)) { _, ids in
+      if let expandedAccessoryID, ids.contains(expandedAccessoryID) == false {
+        self.expandedAccessoryID = nil
+      }
+    }
+  }
+
+  /// While the accessory's panel is open, a tap on the conversation only folds it away.
+  private var accessoryDismissLayer: some View {
+    Group {
+      if accessoryIsExpanded {
+        Color.clear
+          .contentShape(.rect)
+          .onTapGesture { collapseAccessory() }
+          .accessibilityHidden(true)
+      }
+    }
+  }
+
+  private func collapseAccessory() {
+    guard accessoryIsExpanded else { return }
+    withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { expandedAccessoryID = nil }
+  }
 
   func body(content: Content) -> some View {
     let resolvedHeight = height?.wrappedValue ?? measuredHeight
@@ -1530,19 +1587,9 @@ private struct ChatComposerModifier: ViewModifier {
       .onPreferenceChange(ConversationIsAtLatestForScrollButtonPreferenceKey.self) { newValue in
         isAtLatestForScrollButton = newValue
       }
+      .overlay { accessoryDismissLayer }
       .safeAreaBar(edge: .bottom) {
-        PromptInput(
-          text: $text,
-          status: status,
-          placeholder: placeholder,
-          attachments: attachments,
-          editing: editing,
-          focusRequestID: focusRequestID,
-          onPasteImages: onPasteImages,
-          onSend: onSend,
-          onStop: onStop,
-              expandedBottomBar: expandedBottomBar
-        )
+        composerStack
           .padding(.horizontal, 12)
           .padding(.vertical, 8)
           .background {
@@ -1556,7 +1603,7 @@ private struct ChatComposerModifier: ViewModifier {
           }
       }
       .overlay(alignment: .bottom) {
-        if showsScrollToLatestButton, isAtLatestForScrollButton == false {
+        if showsScrollToLatestButton, isAtLatestForScrollButton == false, accessoryIsExpanded == false {
           Button {
             scrollToLatestRequest += 1
           } label: {
@@ -1583,19 +1630,9 @@ private struct ChatComposerModifier: ViewModifier {
       .onPreferenceChange(ConversationIsAtLatestForScrollButtonPreferenceKey.self) { newValue in
         isAtLatestForScrollButton = newValue
       }
+      .overlay { accessoryDismissLayer }
       .safeAreaInset(edge: .bottom) {
-        PromptInput(
-          text: $text,
-          status: status,
-          placeholder: placeholder,
-          attachments: attachments,
-          editing: editing,
-          focusRequestID: focusRequestID,
-          onPasteImages: onPasteImages,
-          onSend: onSend,
-          onStop: onStop,
-              expandedBottomBar: expandedBottomBar
-        )
+        composerStack
           .padding(.horizontal, 12)
           .padding(.top, 8)
           .padding(.bottom, 8)
@@ -1610,7 +1647,7 @@ private struct ChatComposerModifier: ViewModifier {
           }
       }
       .overlay(alignment: .bottom) {
-        if showsScrollToLatestButton, isAtLatestForScrollButton == false {
+        if showsScrollToLatestButton, isAtLatestForScrollButton == false, accessoryIsExpanded == false {
           Button {
             scrollToLatestRequest += 1
           } label: {
