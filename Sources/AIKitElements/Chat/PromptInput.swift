@@ -612,7 +612,13 @@ public struct PromptInputField: View {
       if newID != nil { citing = nil }
     }
     .onChange(of: citeRequest?.id) { _, _ in
-      guard let citeRequest, questionRequest == nil else { return }
+      guard let citeRequest else { return }
+      // While a question or dictation holds the field, the quote is attached as it is; a tap on it adds a comment
+      // later.
+      guard questionRequest == nil, isDictating == false else {
+        withAnimation(.smooth(duration: 0.3)) { attachments.append(PromptInputAttachment(.quote(citeRequest.quote))) }
+        return
+      }
       beginCiting(PromptInputCiting(quote: citeRequest.quote))
     }
     .onAppear {
@@ -1475,9 +1481,11 @@ public struct PromptInputField: View {
 
   // MARK: Citing
 
-  /// The field takes the comment and the keyboard, the draft waiting underneath.
+  /// The field takes the comment and the keyboard, the draft waiting underneath. A comment already under way on
+  /// another quote is kept: that quote is attached with it first.
   private func beginCiting(_ next: PromptInputCiting) {
     guard isDictating == false else { return }
+    if citing != nil { finishCiting() }
     withAnimation(.smooth(duration: 0.3)) { citing = next }
     scheduleFocus()
   }
