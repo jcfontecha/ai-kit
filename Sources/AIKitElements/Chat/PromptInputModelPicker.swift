@@ -81,9 +81,9 @@ public extension View {
     environment(\.promptInputAddMenu, AnyView(content()))
   }
 
-  /// A control in the `+` button's place while the composer rests, such as a button that opens the
-  /// whole conversation from a composer standing on its own. `+` takes the place back as the
-  /// composer opens.
+  /// A control in the `+` button's place while the field doesn't have the keyboard (at rest, or
+  /// holding a draft), such as a button that opens the whole conversation from a composer standing
+  /// on its own. `+` takes the place back while the field has the keyboard.
   func promptInputRestingControl<Control: View>(@ViewBuilder _ control: () -> Control) -> some View {
     environment(\.promptInputRestingControl, AnyView(control()))
   }

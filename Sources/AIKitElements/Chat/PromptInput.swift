@@ -835,9 +835,10 @@ public struct PromptInputField: View {
     PromptInputAddButton(menu: addMenu)
   }
 
-  /// The resting control stands in for `+` until the composer opens or dictates.
+  /// The resting control stands in for `+` while the field doesn't have the keyboard, a draft or
+  /// not, and isn't dictating.
   private var showsRestingControl: Bool {
-    restingControl != nil && isExpanded == false && isDictating == false
+    restingControl != nil && isFocused == false && isDictating == false
   }
 
   /// `+`, which turns a quarter of the way round into the × that cancels a dictation. At rest a
