@@ -1040,38 +1040,11 @@ public struct PromptInputField: View {
   }
 }
 
-/// The composer's glass, shared with the controls that float beside it.
+/// The composer's glass, shared with the controls that float beside it: the system's regular
+/// glass, the same at rest and open, in light and dark. A theme tint colors it.
 enum PromptInputSurface {
-  /// Clear glass, so whatever scrolls underneath stays sharp, tinted toward the background so it
-  /// doesn't compete with the composer's own text: lightly at rest, more once it's open and holds
-  /// what's being typed. A theme tint gets frosted glass.
-  static func glass(theme: ChatTheme, expanded: Bool) -> Glass {
-    if let tint = theme.composer.surfaceTint {
-      return .regular.tint(tint).interactive()
-    }
-    let opacity = expanded
-      ? theme.composer.openTintOpacity ?? defaultOpenTint
-      : theme.composer.restingTintOpacity ?? defaultRestingTint
-    return .clear.tint(backgroundColor.opacity(opacity)).interactive()
-  }
-
-  static let defaultRestingTint = 0.55
-  static let defaultOpenTint = 0.55
-  /// The opacity of the material under the open composer's clear glass.
-  static let defaultOpenFrost = 0.55
-
-  static func openFrost(theme: ChatTheme) -> Double {
-    theme.composer.openFrost ?? defaultOpenFrost
-  }
-
-  private static var backgroundColor: Color {
-    #if os(iOS)
-    Color(uiColor: .systemBackground)
-    #elseif os(macOS)
-    Color(nsColor: .windowBackgroundColor)
-    #else
-    Color.white
-    #endif
+  static func glass(theme: ChatTheme) -> Glass {
+    .regular.tint(theme.composer.surfaceTint).interactive()
   }
 }
 
@@ -1244,8 +1217,8 @@ private struct StandardPromptInput: View {
   private let cornerRadius: CGFloat = 24
   private let bottomInset: CGFloat = 4
 
-  /// The resting pill is only this wide; it widens to the full width when it opens.
-  private let compactMaxWidth: CGFloat = 300
+  /// The resting pill sits this much further in from each side; it widens when it opens.
+  private let compactInset: CGFloat = 12
 
   @State private var fieldIsExpanded = false
 
@@ -1253,10 +1226,6 @@ private struct StandardPromptInput: View {
   /// question never lays out at the resting width.
   private var isExpanded: Bool {
     fieldIsExpanded || questionStore.activeRequest != nil
-  }
-
-  private var surfaceGlass: Glass {
-    PromptInputSurface.glass(theme: chatTheme, expanded: isExpanded)
   }
 
   /// Corners near the screen's edge follow its curve; the rest keep `cornerRadius`.
@@ -1278,18 +1247,9 @@ private struct StandardPromptInput: View {
       onStop: configuration.onStop
     )
     .onPreferenceChange(PromptInputExpandedKey.self) { fieldIsExpanded = $0 }
-    .background {
-      // Glass is either clear or fully frosted, with no amount in between; a faded material under
-      // the composer's content gives the open composer a little frost.
-      if chatTheme.composer.surfaceTint == nil {
-        Rectangle()
-          .fill(.ultraThinMaterial)
-          .opacity(isExpanded ? PromptInputSurface.openFrost(theme: chatTheme) : 0)
-      }
-    }
     .clipShape(surfaceShape)
-    .glassEffect(surfaceGlass, in: surfaceShape)
-    .frame(maxWidth: isExpanded ? .infinity : compactMaxWidth)
+    .glassEffect(PromptInputSurface.glass(theme: chatTheme), in: surfaceShape)
+    .padding(.horizontal, isExpanded ? 0 : compactInset)
     .animation(.smooth(duration: 0.3), value: isExpanded)
     // Out here, so the glass grows and shrinks with the question rather than snapping to its size.
     .animation(.smooth(duration: 0.4), value: questionStore.activeRequest?.id)
@@ -1603,8 +1563,7 @@ private struct ChatComposerModifier: ViewModifier {
             Image(systemName: "arrow.down")
               .font(.system(size: 13, weight: .semibold))
               .frame(width: 32, height: 32)
-              // Matches the composer at rest.
-              .glassEffect(PromptInputSurface.glass(theme: chatTheme, expanded: false), in: .circle)
+              .glassEffect(PromptInputSurface.glass(theme: chatTheme), in: .circle)
               .contentShape(Circle())
               .shadow(color: .black.opacity(0.2), radius: 10, x: 0, y: 0)
           }
@@ -1658,8 +1617,7 @@ private struct ChatComposerModifier: ViewModifier {
             Image(systemName: "arrow.down")
               .font(.system(size: 13, weight: .semibold))
               .frame(width: 32, height: 32)
-              // Matches the composer at rest.
-              .glassEffect(PromptInputSurface.glass(theme: chatTheme, expanded: false), in: .circle)
+              .glassEffect(PromptInputSurface.glass(theme: chatTheme), in: .circle)
               .contentShape(Circle())
               .shadow(color: .black.opacity(0.2), radius: 10, x: 0, y: 0)
           }
