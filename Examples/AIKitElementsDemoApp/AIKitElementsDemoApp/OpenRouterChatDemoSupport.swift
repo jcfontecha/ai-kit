@@ -58,20 +58,31 @@ final class OpenRouterChatStore {
     self.chat = chat
   }
 
-  func send(text: String, attachments: [ChatFilePart]) {
+  func send(text: String, attachments: [PromptInputAttachment]) {
     guard let chat else { return }
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard trimmed.isEmpty == false || attachments.isEmpty == false else { return }
+    let body = Self.messageText(text, quoting: attachments)
+    let files = attachments.compactMap(\.file)
+    guard body.isEmpty == false || files.isEmpty == false else { return }
 
-    chat.sendMessage(trimmed.isEmpty ? nil : trimmed, files: attachments)
+    chat.sendMessage(body.isEmpty ? nil : body, files: files)
   }
 
-  func replaceUserMessage(messageID: String, text: String, attachments: [ChatFilePart]) {
+  func replaceUserMessage(messageID: String, text: String, attachments: [PromptInputAttachment]) {
     guard let chat else { return }
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard trimmed.isEmpty == false || attachments.isEmpty == false else { return }
+    let body = Self.messageText(text, quoting: attachments)
+    let files = attachments.compactMap(\.file)
+    guard body.isEmpty == false || files.isEmpty == false else { return }
 
-    chat.replaceUserMessage(messageID: messageID, text: trimmed.isEmpty ? nil : trimmed, files: attachments)
+    chat.replaceUserMessage(messageID: messageID, text: body.isEmpty ? nil : body, files: files)
+  }
+
+  /// The message with each cited quote ahead of it as a Markdown block quote.
+  private static func messageText(_ text: String, quoting attachments: [PromptInputAttachment]) -> String {
+    let quotes = attachments.compactMap(\.quote).map { quote in
+      quote.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
+    }
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return (quotes + [trimmed]).filter { $0.isEmpty == false }.joined(separator: "\n\n")
   }
 
   func stop() {

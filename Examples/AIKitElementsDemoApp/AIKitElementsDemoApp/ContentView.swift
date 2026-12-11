@@ -6,8 +6,10 @@
 //
 
 import SwiftUI
+@_spi(Prototype) import AIKitElements
 
 struct ContentView: View {
+    @AppStorage(AppSettings.attachmentsShowThroughGlassKey) private var attachmentsShowThroughGlass = false
     @State private var query: String = ""
     @State private var selection: ComponentID?
 
@@ -102,80 +104,98 @@ struct ContentView: View {
             .navigationTitle("AIKit Elements")
             .searchable(text: $query, placement: .sidebar, prompt: "Search components")
         } detail: {
-            if selection == "demo/coding-assistant" {
-                #if os(iOS)
-                CodingAssistantDemoView()
-                    .navigationTitle("Coding Assistant")
-                    .navigationBarTitleDisplayMode(.inline)
-                #else
-                CodingAssistantDemoView()
-                    .navigationTitle("Coding Assistant")
-                #endif
-            } else if selection == "demo/chat" {
-                #if os(iOS)
-                SimpleChatDemoView()
-                    .navigationTitle("Chat Demo")
-                    .navigationBarTitleDisplayMode(.inline)
-                #else
-                SimpleChatDemoView()
-                    .navigationTitle("Chat Demo")
-                #endif
-            } else if selection == "demo/chat-bottom-bar" {
-                #if os(iOS)
-                BottomBarChatDemoView()
-                    .navigationTitle("Chat Demo (Bottom Bar)")
-                    .navigationBarTitleDisplayMode(.inline)
-                #else
-                BottomBarChatDemoView()
-                    .navigationTitle("Chat Demo (Bottom Bar)")
-                #endif
-            } else if selection == "demo/fresh-chat" {
-                #if os(iOS)
-                FreshChatDemoView()
-                    .navigationTitle("Fresh Chat Demo")
-                    .navigationBarTitleDisplayMode(.inline)
-                #else
-                FreshChatDemoView()
-                    .navigationTitle("Fresh Chat Demo")
-                #endif
-            } else if selection == "demo/long-chat" {
-                #if os(iOS)
-                LongChatWithImagesDemoView()
-                    .navigationTitle("Long Chat Demo")
-                    .navigationBarTitleDisplayMode(.inline)
-                #else
-                LongChatWithImagesDemoView()
-                    .navigationTitle("Long Chat Demo")
-                #endif
-            } else if selection == "demo/chat-sheet" {
-                #if os(iOS)
-                ChatSheetDemoView()
-                    .navigationTitle("Chat Sheet Demo")
-                    .navigationBarTitleDisplayMode(.inline)
-                #else
-                ChatSheetDemoView()
-                    .navigationTitle("Chat Sheet Demo")
-                #endif
-            } else if selection == "settings/openrouter" {
-                #if os(iOS)
-                OpenRouterSettingsView()
-                    .navigationTitle("Settings")
-                    .navigationBarTitleDisplayMode(.inline)
-                #else
-                OpenRouterSettingsView()
-                    .navigationTitle("Settings")
-                #endif
-            } else if let selection, let component = ComponentCatalog.component(id: selection) {
-                #if os(iOS)
-                ComponentDetailView(component: component)
-                    .navigationTitle(component.name)
-                    .navigationBarTitleDisplayMode(.inline)
-                #else
-                ComponentDetailView(component: component)
-                    .navigationTitle(component.name)
-                #endif
-            } else {
-                ContentUnavailableView("Select a component", systemImage: "square.grid.2x2")
+            Group {
+                if selection == "demo/coding-assistant" {
+                    #if os(iOS)
+                    CodingAssistantDemoView()
+                        .navigationTitle("Coding Assistant")
+                        .navigationBarTitleDisplayMode(.inline)
+                    #else
+                    CodingAssistantDemoView()
+                        .navigationTitle("Coding Assistant")
+                    #endif
+                } else if selection == "demo/chat" {
+                    #if os(iOS)
+                    SimpleChatDemoView()
+                        .navigationTitle("Chat Demo")
+                        .navigationBarTitleDisplayMode(.inline)
+                    #else
+                    SimpleChatDemoView()
+                        .navigationTitle("Chat Demo")
+                    #endif
+                } else if selection == "demo/chat-bottom-bar" {
+                    #if os(iOS)
+                    BottomBarChatDemoView()
+                        .navigationTitle("Chat Demo (Bottom Bar)")
+                        .navigationBarTitleDisplayMode(.inline)
+                    #else
+                    BottomBarChatDemoView()
+                        .navigationTitle("Chat Demo (Bottom Bar)")
+                    #endif
+                } else if selection == "demo/fresh-chat" {
+                    #if os(iOS)
+                    FreshChatDemoView()
+                        .navigationTitle("Fresh Chat Demo")
+                        .navigationBarTitleDisplayMode(.inline)
+                    #else
+                    FreshChatDemoView()
+                        .navigationTitle("Fresh Chat Demo")
+                    #endif
+                } else if selection == "demo/long-chat" {
+                    #if os(iOS)
+                    LongChatWithImagesDemoView()
+                        .navigationTitle("Long Chat Demo")
+                        .navigationBarTitleDisplayMode(.inline)
+                    #else
+                    LongChatWithImagesDemoView()
+                        .navigationTitle("Long Chat Demo")
+                    #endif
+                } else if selection == "demo/chat-sheet" {
+                    #if os(iOS)
+                    ChatSheetDemoView()
+                        .navigationTitle("Chat Sheet Demo")
+                        .navigationBarTitleDisplayMode(.inline)
+                    #else
+                    ChatSheetDemoView()
+                        .navigationTitle("Chat Sheet Demo")
+                    #endif
+                } else if selection == "settings/openrouter" {
+                    #if os(iOS)
+                    OpenRouterSettingsView()
+                        .navigationTitle("Settings")
+                        .navigationBarTitleDisplayMode(.inline)
+                    #else
+                    OpenRouterSettingsView()
+                        .navigationTitle("Settings")
+                    #endif
+                } else if let selection, let component = ComponentCatalog.component(id: selection) {
+                    #if os(iOS)
+                    ComponentDetailView(component: component)
+                        .navigationTitle(component.name)
+                        .navigationBarTitleDisplayMode(.inline)
+                    #else
+                    ComponentDetailView(component: component)
+                        .navigationTitle(component.name)
+                    #endif
+                } else {
+                    ContentUnavailableView("Select a component", systemImage: "square.grid.2x2")
+                }
+            }
+            .promptInputAttachmentsShowThroughGlass(attachmentsShowThroughGlass)
+            .toolbar {
+                if selection?.hasPrefix("demo/") == true {
+                    ToolbarItem(placement: .primaryAction) {
+                        // Prototype: compare the two before one of them goes.
+                        Menu {
+                            Picker("Attachments behind the composer", selection: $attachmentsShowThroughGlass) {
+                                Text("Cut off").tag(false)
+                                Text("Show through the glass").tag(true)
+                            }
+                        } label: {
+                            Image(systemName: "square.on.square")
+                        }
+                    }
+                }
             }
         }
     }

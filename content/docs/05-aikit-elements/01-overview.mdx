@@ -91,6 +91,31 @@ Conversation(messages: chat.messages, status: chat.status)
   )
 ```
 
+### Attachments
+
+Pass the composer a binding to its attachments: files (`.file(ChatFilePart)`) and quoted text
+(`.quote(String)`). Adding one doesn't open the composer or raise the keyboard. At rest, smaller
+copies of the attachments peek out from behind the composer's top edge, the newest in front;
+tapping one opens the composer, which lays them out above the text with a remove button on each.
+Sending is up to you: hand the files to `ChatStore` and put quotes in the text, as Markdown
+quotes for example.
+
+`assistantMessageOnCite` adds Cite to the context menu of a reply, next to Copy:
+
+```swift
+@State private var attachments: [PromptInputAttachment] = []
+
+Conversation(messages: chat.messages, status: chat.status)
+  .chatComposer(
+    text: $composerText,
+    status: chat.status,
+    attachments: $attachments,
+    onSend: send,
+    onStop: stop
+  )
+  .assistantMessageOnCite { text, _ in attachments.append(.quote(text)) }
+```
+
 ## AssistantMessage
 
 `AssistantMessage` renders interleaved parts (text, reasoning, tools, sources, files).

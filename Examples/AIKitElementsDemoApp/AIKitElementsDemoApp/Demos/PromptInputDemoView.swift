@@ -42,7 +42,7 @@ struct PromptInputDemoView: View {
 
   let mode: Mode
   @State private var text: String = ""
-  @State private var attachments: [ChatFilePart] = []
+  @State private var attachments: [PromptInputAttachment] = []
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -55,7 +55,7 @@ struct PromptInputDemoView: View {
           PromptInput(
             text: $text,
             status: mode.promptStatus,
-            attachments: attachments,
+            attachments: $attachments,
             onSend: { _ in },
             onStop: { },
             expandedBottomBar: {
@@ -69,7 +69,7 @@ struct PromptInputDemoView: View {
           PromptInput(
             text: $text,
             status: mode.promptStatus,
-            attachments: attachments,
+            attachments: $attachments,
             onSend: { _ in },
             onStop: { }
           )
@@ -118,10 +118,11 @@ struct PromptInputDemoView: View {
     .buttonStyle(.plain)
   }
 
-  private var sampleAttachments: [ChatFilePart] {
+  private var sampleAttachments: [PromptInputAttachment] {
     [
-      .init(data: .data(demoSymbolData("photo") ?? Data()), filename: "Image.png", mediaType: "image/png"),
-      .init(data: .data(demoSymbolData("doc") ?? Data()), filename: "Notes.pdf", mediaType: "application/pdf"),
+      .file(.init(data: .data(demoSymbolData("photo") ?? Data()), filename: "Image.png", mediaType: "image/png")),
+      .quote("The gap is now wider than either method's error bars, so it's unlikely to be a fluke."),
+      .file(.init(data: .data(demoSymbolData("doc") ?? Data()), filename: "Notes.pdf", mediaType: "application/pdf")),
     ]
   }
 }

@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to send it; or hold it to talk, let go to send, and slide left before letting go to cancel.
 - `apple.transcription()` and `apple.transcription(locale:)`: speech to text on device with the
   system's speech model.
+- `PromptInputAttachment`: what the composer holds besides text, a file or a quote. At rest the
+  composer shows them as cards peeking out from behind its top edge; tapping one opens it.
+- `assistantMessageOnCite(_:)`: adds Cite to a reply's context menu and hands back its text, to
+  attach as a quote.
 
 ### Changed
 
@@ -39,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still replaces the tint.
 - At rest the composer is a narrower pill (300pt at most) that widens to the full width when it
   opens.
+- `attachments` on `PromptInput`, `chatComposer(...)`, `promptInputBottomBar(...)` and
+  `PromptInputStyleConfiguration` is now a `Binding<[PromptInputAttachment]>` (was
+  `[ChatFilePart]`), so the composer can remove them. Wrap files with `.file(_:)`. Attachments no
+  longer open the composer; only focus does.
 
 ### Removed
 
@@ -48,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Pressing the composer lights its glass as one surface, instead of a second, rounder one inside it.
+- Tapping the composer to open it no longer ends in a flash. On iOS its glass now fades the press
+  glow out; before, it held the glow while the composer rose, then dropped it in a single frame.
 
 ## [0.1.0] - 2026-02-24
 
