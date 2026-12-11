@@ -566,6 +566,7 @@ public struct AssistantMessage: View {
   @Environment(\.assistantMessageToolTransition) private var environmentToolTransition
   @Environment(\.assistantMessageOnCopy) private var environmentOnCopy
   @Environment(\.assistantMessageOnRegenerate) private var environmentOnRegenerate
+  @Environment(\.assistantMessageOnCite) private var environmentOnCite
   @Environment(\.chatTheme) private var chatTheme
 
   @State private var workStartTime: Date?
@@ -600,6 +601,7 @@ public struct AssistantMessage: View {
     let resolvedOnToolApprovalResponse = environmentOnToolApprovalResponse
     let resolvedOnCopy = environmentOnCopy
     let resolvedOnRegenerate = environmentOnRegenerate
+    let resolvedOnCite = environmentOnCite
     let groupingConfig = resolvedToolGrouping
     let excludedTools: Set<String> = groupingConfig.isAutomatic ? Set(resolvedToolRenderers.keys) : []
     let isActivelyWorking = AssistantPartGrouper.hasActiveWork(parts)
@@ -650,6 +652,11 @@ public struct AssistantMessage: View {
           } else {
             copyToPasteboard(copyText)
           }
+        }
+      }
+      if let resolvedOnCite, copyText.isEmpty == false {
+        Button("Cite") {
+          resolvedOnCite(copyText, messageID)
         }
       }
       if let resolvedOnRegenerate {
@@ -888,6 +895,10 @@ private struct AssistantMessageOnRegenerateKey: EnvironmentKey {
   static let defaultValue = AssistantMessageRegenerateActionStore(value: nil)
 }
 
+private struct AssistantMessageOnCiteKey: EnvironmentKey {
+  static let defaultValue = AssistantMessageCopyActionStore(value: nil)
+}
+
 private extension EnvironmentValues {
   var assistantMessageOnCopy: ((_ text: String, _ messageID: String?) -> Void)? {
     get { self[AssistantMessageOnCopyKey.self].value }
@@ -898,6 +909,11 @@ private extension EnvironmentValues {
     get { self[AssistantMessageOnRegenerateKey.self].value }
     set { self[AssistantMessageOnRegenerateKey.self] = .init(value: newValue) }
   }
+
+  var assistantMessageOnCite: ((_ text: String, _ messageID: String?) -> Void)? {
+    get { self[AssistantMessageOnCiteKey.self].value }
+    set { self[AssistantMessageOnCiteKey.self] = .init(value: newValue) }
+  }
 }
 
 public extension View {
@@ -907,6 +923,12 @@ public extension View {
 
   func assistantMessageOnRegenerate(_ handler: @escaping (_ messageID: String?) -> Void) -> some View {
     environment(\.assistantMessageOnRegenerate, handler)
+  }
+
+  /// Adds Cite to an assistant message's menu. `handler` gets the message's text, to attach to the
+  /// composer as a quote: `attachments.append(.quote(text))`.
+  func assistantMessageOnCite(_ handler: @escaping (_ text: String, _ messageID: String?) -> Void) -> some View {
+    environment(\.assistantMessageOnCite, handler)
   }
 }
 

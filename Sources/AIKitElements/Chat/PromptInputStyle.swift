@@ -35,7 +35,9 @@ public struct PromptInputStyleConfiguration {
   public var text: Binding<String>
   public var status: ChatStatus
   public var placeholder: String
-  public var attachments: [ChatFilePart]
+  /// At rest the standard style tucks these behind the composer; open, it lays them out above the
+  /// text with a remove button each.
+  public var attachments: Binding<[PromptInputAttachment]>
   public var editing: PromptInputEditingContext?
   public var expandedBottomBar: AnyView?
   /// A monotonically increasing token; bump it to request focus on the prompt input.
@@ -48,7 +50,7 @@ public struct PromptInputStyleConfiguration {
     text: Binding<String>,
     status: ChatStatus,
     placeholder: String,
-    attachments: [ChatFilePart] = [],
+    attachments: Binding<[PromptInputAttachment]> = .constant([]),
     editing: PromptInputEditingContext? = nil,
     expandedBottomBar: AnyView? = nil,
     focusRequestID: Binding<Int>? = nil,

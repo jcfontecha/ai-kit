@@ -15,7 +15,7 @@ struct SimpleChatDemoView: View {
 
   @State private var store = OpenRouterChatStore()
   @State private var text: String = ""
-  @State private var attachments: [ChatFilePart] = []
+  @State private var attachments: [PromptInputAttachment] = []
   @State private var editingUserMessageID: String? = nil
 
   var body: some View {
@@ -41,7 +41,7 @@ struct SimpleChatDemoView: View {
           guard message.role == .user else { return }
           editingUserMessageID = message.id
           text = userText(from: message)
-          attachments = userAttachments(from: message)
+          attachments = userAttachments(from: message).map(PromptInputAttachment.file)
         }
         .assistantMessageToolRenderer("sleep_ms") { context in
           ToolPartReasoningView(
@@ -57,19 +57,18 @@ struct SimpleChatDemoView: View {
         .assistantMessageOnRegenerate { messageID in
           store.regenerate(messageID: messageID)
         }
+        .assistantMessageOnCite { quote, _ in
+          attachments.append(.quote(quote))
+        }
         .chatComposer(
           text: $text,
           status: store.status,
-          attachments: attachments,
+          attachments: $attachments,
           editing: promptEditingContext,
           onPasteImages: { images in
             attachments.append(contentsOf: images.compactMap { image in
               guard let data = imageData(from: image) else { return nil }
-              return ChatFilePart(
-                data: .data(data),
-                filename: nil,
-                mediaType: "image/png"
-              )
+              return .file(ChatFilePart(data: .data(data), filename: nil, mediaType: "image/png"))
             })
           },
           showsScrollToLatestButton: true,

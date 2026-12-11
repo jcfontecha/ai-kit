@@ -30,6 +30,8 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
   /// of the draft, so the view takes the new text even mid-edit.
   let textSource: String
   let focusRequestToken: FocusRequestToken
+  /// Off, touches pass through to the glass behind, which opens the field when tapped.
+  let acceptsTouches: Bool
   let onPasteImages: (([UIImage]) -> Void)?
   let onEditingChanged: ((Bool) -> Void)?
 
@@ -104,6 +106,7 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
     }
     if let pasteView = uiView as? PasteAwareTextView {
       pasteView.onPasteImages = context.coordinator.onPasteImages
+      pasteView.acceptsTouches = acceptsTouches
     }
 
     context.coordinator.fillsHeight = fillsHeight
@@ -262,7 +265,18 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
 
   final class PasteAwareTextView: UITextView {
     var onPasteImages: (([UIImage]) -> Void)?
+    var acceptsTouches = true
     private var lastKnownWidth: CGFloat = 0
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      acceptsTouches || isFirstResponder ? super.hitTest(point, with: event) : nil
+    }
+
+    // VoiceOver's double tap, which would otherwise land on the glass behind.
+    override func accessibilityActivate() -> Bool {
+      guard acceptsTouches == false, isFirstResponder == false else { return super.accessibilityActivate() }
+      return becomeFirstResponder()
+    }
 
     override func layoutSubviews() {
       super.layoutSubviews()
@@ -399,13 +413,13 @@ private struct PromptInputMacTextField: NSViewRepresentable {
 /// The composer's content: text, `+`, model picker, accessories and send/stop in one surface.
 ///
 /// Empty and unfocused, it is a single row — `+`, a centered placeholder, and the stop button while a
-/// reply streams. Focused or holding anything, it opens into two rows: the text on top, and `+`, the
+/// reply streams. Focused or holding text, it opens into two rows: the text on top, and `+`, the
 /// model picker, the accessories and send below. Long text adds a toggle that fills the screen.
 public struct PromptInputField: View {
   @Binding public var text: String
   public var status: ChatStatus
   public var placeholder: String
-  public var attachments: [ChatFilePart]
+  @Binding public var attachments: [PromptInputAttachment]
   public var editing: PromptInputEditingContext?
   public var expandedBottomBar: AnyView?
   /// A monotonically increasing token; bump it to request focus on the prompt input.
@@ -414,6 +428,7 @@ public struct PromptInputField: View {
   public var onSend: (String) -> Void
   public var onStop: () -> Void
 
+  @Environment(\.promptInputSurfaceFocusRequest) private var surfaceFocusRequest
   @Environment(\.chatSheetDetentSelection) private var chatSheetDetentSelection
   @Environment(\.chatSheetSupportedDetents) private var chatSheetSupportedDetents
   @Environment(\.chatSheetKeepsExpandedOnSend) private var chatSheetKeepsExpandedOnSend
@@ -477,7 +492,7 @@ public struct PromptInputField: View {
     text: Binding<String>,
     status: ChatStatus,
     placeholder: String = "Message",
-    attachments: [ChatFilePart] = [],
+    attachments: Binding<[PromptInputAttachment]> = .constant([]),
     editing: PromptInputEditingContext? = nil,
     expandedBottomBar: AnyView? = nil,
     focusRequestID: Binding<Int>? = nil,
@@ -488,7 +503,7 @@ public struct PromptInputField: View {
     self._text = text
     self.status = status
     self.placeholder = placeholder
-    self.attachments = attachments
+    self._attachments = attachments
     self.editing = editing
     self.expandedBottomBar = expandedBottomBar
     self.focusRequestID = focusRequestID
@@ -499,7 +514,7 @@ public struct PromptInputField: View {
 
   public var body: some View {
     PromptInputLayout(isExpanded: isExpanded, fillsHeight: isFullScreen, isDictating: isDictating) {
-      if editing != nil || attachments.isEmpty == false || customHeader.isPresent || questionRequest != nil {
+      if editing != nil || showsAttachmentsRow || customHeader.isPresent || questionRequest != nil {
         header
           .disabled(isLocked)
           .opacity(isDictating ? 0 : 1)
@@ -509,7 +524,7 @@ public struct PromptInputField: View {
           .layoutValue(key: PromptInputSlotKey.self, value: .header)
       }
       composerField
-        .disabled(isLocked || activeQuestion?.allowsCustomAnswer == false)
+        .disabled(isFieldDisabled)
         // Hidden, not removed, while dictating: the text view keeps focus and the keyboard stays up.
         // Covered rather than `allowsHitTesting(false)`, which takes the focus away.
         .opacity(isDictating ? 0 : 1)
@@ -580,6 +595,10 @@ public struct PromptInputField: View {
     } message: {
       Text("Allow microphone access in Settings to dictate.")
     }
+    .onChange(of: surfaceFocusRequest) { _, _ in
+      guard isFieldDisabled == false else { return }
+      internalFocusRequestID += 1
+    }
     .onChange(of: questionRequest?.id, initial: true) { _, newID in
       questionAutoAdvanceTask?.cancel()
       questionSession = PromptInputQuestionSession(requestID: newID)
@@ -631,11 +650,16 @@ public struct PromptInputField: View {
     #endif
   }
 
-  /// Collapsed is the resting pill: nothing typed, nothing attached, nothing being edited, no
-  /// question, not focused.
+  /// Collapsed is the resting pill: nothing typed, nothing being edited, no question, not focused.
+  /// Attachments leave it resting; the style tucks them behind it.
   private var isExpanded: Bool {
-    isFocused || isFullScreen || text.isEmpty == false || attachments.isEmpty == false || customHeader.isPresent
+    isFocused || isFullScreen || text.isEmpty == false || customHeader.isPresent
       || editing != nil || questionRequest != nil
+      || (attachments.isEmpty == false && surfaceFocusRequest == nil)
+  }
+
+  private var showsAttachmentsRow: Bool {
+    attachments.isEmpty == false && isExpanded
   }
 
   private var isBusy: Bool {
@@ -645,6 +669,10 @@ public struct PromptInputField: View {
   /// A reply in flight locks the composer, except to answer a question the agent is waiting on.
   private var isLocked: Bool {
     isBusy && questionRequest == nil
+  }
+
+  private var isFieldDisabled: Bool {
+    isLocked || activeQuestion?.allowsCustomAnswer == false
   }
 
   private func scheduleFocus() {
@@ -689,7 +717,7 @@ public struct PromptInputField: View {
       if let headerView = customHeader.view, customHeader.isPresent {
         headerView
       }
-      if attachments.isEmpty == false {
+      if showsAttachmentsRow {
         attachmentsRow
       }
     }
@@ -716,8 +744,13 @@ public struct PromptInputField: View {
   private var attachmentsRow: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 8) {
-        ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
-          FileAttachmentPreview(attachment: attachment, size: 52, cornerRadius: 10)
+        ForEach(attachments) { attachment in
+          PromptInputAttachmentChip(attachment: attachment) {
+            withAnimation(.smooth(duration: 0.25)) {
+              attachments.removeAll { $0.id == attachment.id }
+            }
+          }
+          .transition(.opacity.combined(with: .scale(scale: 0.9)))
         }
       }
     }
@@ -763,6 +796,7 @@ public struct PromptInputField: View {
       fillsHeight: isFullScreen,
       textSource: activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id)" } ?? "draft:\(dictationInsertions)",
       focusRequestToken: resolvedFocusRequestToken,
+      acceptsTouches: isExpanded || surfaceFocusRequest == nil,
       onPasteImages: onPasteImages,
       onEditingChanged: { isEditing in
         isFocused = isEditing
@@ -1429,6 +1463,66 @@ enum PromptInputSurface {
   }
 }
 
+#if os(iOS)
+/// The composer's interactive glass, from UIKit. It lights up only under touches that reach it, so
+/// at rest the text view lets them through, and a tap here opens the field.
+private struct PromptInputGlassSurface: UIViewRepresentable {
+  var tint: Color?
+  var cornerRadius: CGFloat
+  var onTap: () -> Void
+
+  func makeCoordinator() -> Coordinator { Coordinator() }
+
+  func makeUIView(context: Context) -> UIVisualEffectView {
+    let view = UIVisualEffectView()
+    view.cornerConfiguration = .uniformCorners(radius: .fixed(cornerRadius))
+    let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
+    tap.delegate = context.coordinator
+    view.addGestureRecognizer(tap)
+    return view
+  }
+
+  func updateUIView(_ view: UIVisualEffectView, context: Context) {
+    context.coordinator.onTap = onTap
+    // A new effect ends a press in flight, so only for a new tint.
+    guard view.effect == nil || context.coordinator.tint != tint else { return }
+    context.coordinator.tint = tint
+    let effect = UIGlassEffect(style: .regular)
+    effect.isInteractive = true
+    effect.tintColor = tint.map { UIColor($0) }
+    view.effect = effect
+  }
+
+  final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    var onTap: () -> Void = {}
+    var tint: Color?
+
+    @objc func tapped() { onTap() }
+
+    // Alongside the glass's own press.
+    func gestureRecognizer(
+      _ gestureRecognizer: UIGestureRecognizer,
+      shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+    ) -> Bool {
+      true
+    }
+  }
+}
+#endif
+
+/// Set by a surface drawn around the field that shows its attachments at rest and takes taps on
+/// the resting field (on iOS); bumped to open the field. Without one, attachments open the field.
+private struct PromptInputSurfaceFocusRequestKey: EnvironmentKey {
+  static let defaultValue: Int? = nil
+}
+
+extension EnvironmentValues {
+  var promptInputSurfaceFocusRequest: Int? {
+    get { self[PromptInputSurfaceFocusRequestKey.self] }
+    set { self[PromptInputSurfaceFocusRequestKey.self] = newValue }
+  }
+}
+
 /// Whether the field is open (focused or holding something), for the surface drawn around it.
 struct PromptInputExpandedKey: PreferenceKey {
   static var defaultValue: Bool { false }
@@ -1607,19 +1701,20 @@ struct PromptInputLayout: Layout {
       )
       height = y + Self.rowHeight + Self.bottomInset
     } else {
-      // Equal lanes either side keep the placeholder centered on the pill, `+` or not.
-      let leading = controlLane
-      let fieldWidth = max(0, width - leading - controlLane)
+      // Equal lanes either side keep the placeholder centered on the pill, `+` or not. The trailing
+      // lane widens when an attachment puts send beside the microphone.
+      let lane = max(controlLane, trailingLane)
+      let fieldWidth = max(0, width - lane * 2)
       let fieldHeight = subview(.field)?.sizeThatFits(.init(width: fieldWidth, height: nil)).height ?? 0
       height = max(Self.collapsedHeight, fieldHeight + 24)
       let mid = height / 2
 
-      frames[.field] = CGRect(x: leading, y: mid - fieldHeight / 2, width: fieldWidth, height: fieldHeight)
+      frames[.field] = CGRect(x: lane, y: mid - fieldHeight / 2, width: fieldWidth, height: fieldHeight)
       frames[.add] = CGRect(x: Self.controlInset, y: mid - control / 2, width: control, height: control)
       frames[.trailing] = CGRect(
-        x: width - Self.controlInset - control,
+        x: width - Self.controlInset - trailingWidth,
         y: mid - control / 2,
-        width: control,
+        width: trailingWidth,
         height: control
       )
       frames[.waveform] = CGRect(
@@ -1667,6 +1762,7 @@ private struct StandardPromptInput: View {
 
   @State private var fieldIsExpanded = false
   @State private var dictationPrompt: PromptInputDictationPrompt?
+  @State private var surfaceFocusRequest = 0
 
   /// The field reports itself open a frame late; a question opens it in the same frame, so the
   /// question never lays out at the resting width.
@@ -1681,8 +1777,52 @@ private struct StandardPromptInput: View {
     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
   }
 
+  /// At rest, attachments peek out from behind the composer's top edge.
+  private var showsPeek: Bool {
+    configuration.attachments.wrappedValue.isEmpty == false && isExpanded == false
+  }
+
+  /// The field on the composer's glass. On iOS the glass comes from UIKit: pressed, SwiftUI's
+  /// interactive glass keeps part of its glow after the finger lifts, then drops it in one frame,
+  /// a flash just as the composer finishes opening. UIKit's fades out.
+  @ViewBuilder
+  private func surface(_ field: some View) -> some View {
+    #if os(iOS)
+    field
+      .clipShape(surfaceShape)
+      .background {
+        PromptInputGlassSurface(tint: chatTheme.composer.surfaceTint, cornerRadius: cornerRadius) {
+          surfaceFocusRequest += 1
+        }
+      }
+      .background { surfaceShadow }
+    #else
+    field
+      .clipShape(surfaceShape)
+      .glassEffect(PromptInputSurface.glass(theme: chatTheme), in: surfaceShape)
+      .shadow(color: .black.opacity(0.1), radius: 10, x: 0, y: 0)
+    #endif
+  }
+
+  #if os(iOS)
+  /// Drawn behind the glass rather than with `shadow` around it, which holds UIKit's press glow on
+  /// and then drops it in one frame, like SwiftUI's. Only outside the glass, which would show it.
+  private var surfaceShadow: some View {
+    surfaceShape
+      .fill(.black)
+      .shadow(color: .black.opacity(0.1), radius: 10, x: 0, y: 0)
+      .mask {
+        ZStack {
+          Rectangle().padding(-40)
+          surfaceShape.blendMode(.destinationOut)
+        }
+        .compositingGroup()
+      }
+  }
+  #endif
+
   var body: some View {
-    PromptInputField(
+    surface(PromptInputField(
       text: configuration.text,
       status: configuration.status,
       placeholder: configuration.placeholder,
@@ -1694,18 +1834,24 @@ private struct StandardPromptInput: View {
       onSend: configuration.onSend,
       onStop: configuration.onStop
     )
+    .environment(\.promptInputSurfaceFocusRequest, surfaceFocusRequest)
     .onPreferenceChange(PromptInputExpandedKey.self) { fieldIsExpanded = $0 }
     .onPreferenceChange(PromptInputDictationPromptKey.self) { prompt in
       withAnimation(.smooth(duration: 0.3)) { dictationPrompt = prompt }
+    })
+    // Behind the glass, over the conversation, framed like the surface.
+    .background(alignment: .topLeading) {
+      PromptInputAttachmentPeek(
+        attachments: configuration.attachments.wrappedValue,
+        isHidden: isExpanded,
+        onTap: { surfaceFocusRequest += 1 }
+      )
     }
-    .clipShape(surfaceShape)
-    .glassEffect(PromptInputSurface.glass(theme: chatTheme), in: surfaceShape)
     .padding(.horizontal, isExpanded ? 0 : compactInset)
     .animation(.smooth(duration: 0.3), value: isExpanded)
     // Out here, so the glass grows and shrinks with the question rather than snapping to its size.
     .animation(.smooth(duration: 0.4), value: questionStore.activeRequest?.id)
     .padding(.bottom, bottomInset)
-    .shadow(color: .black.opacity(0.1), radius: 10, x: 0, y: 0)
     // Behind the composer, so its glass sits on the blur. There only while it shows something: the
     // blur's paused animators kept under every resting composer stall XCTest's wait for an idle app.
     .background {
@@ -1714,6 +1860,13 @@ private struct StandardPromptInput: View {
           .transition(.opacity)
       }
     }
+    // The bar keeps room above the composer for the cards, so accessories and the scroll-to-latest
+    // arrow ride above them and the conversation's last line clears them.
+    .padding(.top, showsPeek ? PromptInputAttachmentPeekLayout.reservedHeight : 0)
+    .animation(.smooth(duration: 0.3), value: showsPeek)
+    .sensoryFeedback(.impact(weight: .light), trigger: configuration.attachments.wrappedValue.count) { old, new in
+      new > old
+    }
   }
 }
 
@@ -1721,7 +1874,7 @@ public struct PromptInput: View {
   @Binding public var text: String
   public var status: ChatStatus
   public var placeholder: String
-  public var attachments: [ChatFilePart]
+  @Binding public var attachments: [PromptInputAttachment]
   public var editing: PromptInputEditingContext?
   public var expandedBottomBar: AnyView?
   /// A monotonically increasing token; bump it to request focus on the prompt input.
@@ -1736,7 +1889,7 @@ public struct PromptInput: View {
     text: Binding<String>,
     status: ChatStatus,
     placeholder: String = "Message",
-    attachments: [ChatFilePart] = [],
+    attachments: Binding<[PromptInputAttachment]> = .constant([]),
     editing: PromptInputEditingContext? = nil,
     focusRequestID: Binding<Int>? = nil,
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
@@ -1747,7 +1900,7 @@ public struct PromptInput: View {
     self._text = text
     self.status = status
     self.placeholder = placeholder
-    self.attachments = attachments
+    self._attachments = attachments
     self.editing = editing
     self.focusRequestID = focusRequestID
     self.expandedBottomBar = expandedBottomBar
@@ -1760,7 +1913,7 @@ public struct PromptInput: View {
     text: Binding<String>,
     status: ChatStatus,
     placeholder: String = "Message",
-    attachments: [ChatFilePart] = [],
+    attachments: Binding<[PromptInputAttachment]> = .constant([]),
     editing: PromptInputEditingContext? = nil,
     focusRequestID: Binding<Int>? = nil,
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
@@ -1787,7 +1940,7 @@ public struct PromptInput: View {
       text: $text,
       status: status,
       placeholder: placeholder,
-      attachments: attachments,
+      attachments: $attachments,
       editing: editing,
       expandedBottomBar: expandedBottomBar,
       focusRequestID: focusRequestID,
@@ -1834,7 +1987,7 @@ public extension View {
     text: Binding<String>,
     status: ChatStatus,
     placeholder: String = "Message",
-    attachments: [ChatFilePart] = [],
+    attachments: Binding<[PromptInputAttachment]> = .constant([]),
     editing: PromptInputEditingContext? = nil,
     focusRequestID: Binding<Int>? = nil,
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
@@ -1863,7 +2016,7 @@ public extension View {
     text: Binding<String>,
     status: ChatStatus,
     placeholder: String = "Message",
-    attachments: [ChatFilePart] = [],
+    attachments: Binding<[PromptInputAttachment]> = .constant([]),
     editing: PromptInputEditingContext? = nil,
     focusRequestID: Binding<Int>? = nil,
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
@@ -1890,7 +2043,7 @@ public extension View {
   func promptInputBottomBar(
     text: Binding<String>,
     status: ChatStatus,
-    attachments: [ChatFilePart] = [],
+    attachments: Binding<[PromptInputAttachment]> = .constant([]),
     editing: PromptInputEditingContext? = nil,
     focusRequestID: Binding<Int>? = nil,
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
@@ -1920,7 +2073,7 @@ public extension View {
   func promptInputBottomBar<ExpandedBottomBar: View>(
     text: Binding<String>,
     status: ChatStatus,
-    attachments: [ChatFilePart] = [],
+    attachments: Binding<[PromptInputAttachment]> = .constant([]),
     editing: PromptInputEditingContext? = nil,
     focusRequestID: Binding<Int>? = nil,
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
@@ -1949,7 +2102,7 @@ private struct ChatComposerModifier: ViewModifier {
   @Binding var text: String
   let status: ChatStatus
   let placeholder: String
-  let attachments: [ChatFilePart]
+  let attachments: Binding<[PromptInputAttachment]>
   let editing: PromptInputEditingContext?
   let focusRequestID: Binding<Int>?
   let onPasteImages: (([PlatformImage]) -> Void)?
