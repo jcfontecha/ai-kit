@@ -325,7 +325,7 @@ struct PromptInputDictationPromptView: View {
 
   var body: some View {
     Color.clear
-      .background(alignment: .bottom) { band.accessibilityHidden(true) }
+      .background(alignment: .bottom) { band }
       .overlay(alignment: .top) { label }
       .allowsHitTesting(false)
   }
