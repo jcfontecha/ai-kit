@@ -60,15 +60,6 @@ struct ContentView: View {
                         }
                     }
 
-                    NavigationLink(value: "demo/composer-tuning") {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Composer Tuning")
-                            Text("Long chat with sliders for the composer's tint and frost")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
                     NavigationLink(value: "demo/chat-sheet") {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Chat Sheet Demo")
@@ -155,15 +146,6 @@ struct ContentView: View {
                 #else
                 LongChatWithImagesDemoView()
                     .navigationTitle("Long Chat Demo")
-                #endif
-            } else if selection == "demo/composer-tuning" {
-                #if os(iOS)
-                ComposerTuningDemoView()
-                    .navigationTitle("Composer Tuning")
-                    .navigationBarTitleDisplayMode(.inline)
-                #else
-                ComposerTuningDemoView()
-                    .navigationTitle("Composer Tuning")
                 #endif
             } else if selection == "demo/chat-sheet" {
                 #if os(iOS)
