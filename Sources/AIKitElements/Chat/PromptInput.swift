@@ -544,6 +544,7 @@ public struct PromptInputField: View {
     .animation(.smooth(duration: 0.3), value: isExpanded)
     .animation(.smooth(duration: 0.35), value: isFullScreen)
     .preference(key: PromptInputExpandedKey.self, value: isExpanded)
+    .preference(key: PromptInputFocusedKey.self, value: isFocused)
     .preference(key: PromptInputDictationPromptKey.self, value: dictationPrompt)
     .animation(.snappy(duration: 0.2), value: trailingKind)
     .animation(.snappy(duration: 0.2), value: showsFullScreenToggle)
@@ -1434,6 +1435,23 @@ struct PromptInputExpandedKey: PreferenceKey {
 
   static func reduce(value: inout Bool, nextValue: () -> Bool) {
     value = value || nextValue()
+  }
+}
+
+/// Whether the field has the keyboard (`onPromptInputFocusChange`).
+struct PromptInputFocusedKey: PreferenceKey {
+  static var defaultValue: Bool { false }
+
+  static func reduce(value: inout Bool, nextValue: () -> Bool) {
+    value = value || nextValue()
+  }
+}
+
+public extension View {
+  /// Calls `action` as the field of the composer inside this view gains or loses the keyboard. It
+  /// answers for that field alone, whatever else on screen starts editing.
+  func onPromptInputFocusChange(_ action: @escaping (Bool) -> Void) -> some View {
+    onPreferenceChange(PromptInputFocusedKey.self) { action($0) }
   }
 }
 
