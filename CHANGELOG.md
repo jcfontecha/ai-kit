@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PromptInputQuote`: a quote's text, the person's comment, and the message it came from.
 - `conversationUserMessageQuotes(_:)`: draws the quotes a sent message cited, with their comments,
   above its bubble.
+- `UserMessageQuoteCard`: one such quote with its comment, for a host that draws a user message of its own.
 - `onPromptInputCitingChange(_:)`: tells a host when the composer starts or stops taking a comment.
 
 ### Changed

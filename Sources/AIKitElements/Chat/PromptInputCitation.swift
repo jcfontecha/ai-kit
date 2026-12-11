@@ -198,13 +198,19 @@ public extension View {
   }
 }
 
-/// A quote a sent message cited, and the comment it was sent with, above the message's bubble.
-struct UserMessageQuoteCard: View {
-  let quote: PromptInputQuote
+/// A quote a sent message cited, and the comment it was sent with, above the message's bubble. `Conversation` draws
+/// these from `conversationUserMessageQuotes`; a host that draws a message of its own (inside an answer, say) places
+/// them above its `UserBubble` the same way.
+public struct UserMessageQuoteCard: View {
+  public let quote: PromptInputQuote
 
   @Environment(\.colorScheme) private var colorScheme
 
-  var body: some View {
+  public init(quote: PromptInputQuote) {
+    self.quote = quote
+  }
+
+  public var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       PromptInputQuoteBlock(text: quote.text, lineLimit: 3)
       if quote.comment.isEmpty == false {
