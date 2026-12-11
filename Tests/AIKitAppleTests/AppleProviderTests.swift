@@ -23,4 +23,11 @@ final class AppleProviderTests: XCTestCase {
 
     XCTAssertEqual(model.id, "apple/custom")
   }
+
+  func testTranscriptionUsesTheGivenLocale() {
+    let model = createApple().transcription(locale: Locale(identifier: "es_ES"))
+
+    XCTAssertEqual(model.id, "apple/speech")
+    XCTAssertEqual((model as? AppleTranscriptionModel)?.locale, Locale(identifier: "es_ES"))
+  }
 }

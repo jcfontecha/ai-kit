@@ -1,5 +1,6 @@
 import SwiftUI
 import AIKit
+import AIKitApple
 import AIKitElements
 
 struct CodingAssistantDemoView: View {
@@ -32,6 +33,7 @@ struct CodingAssistantDemoView: View {
           status = .ready
         }
       )
+      .promptInputDictation(apple.transcription())
       .promptInputQuestion(
         questionRequest,
         onSubmit: { answers in answerQuestion(answers) },

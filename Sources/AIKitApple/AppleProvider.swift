@@ -35,6 +35,10 @@ public struct AppleProviderSettings: Sendable {
 public protocol AppleProvider: Sendable {
   func languageModel() -> any AIKitProviders.LanguageModel
   func languageModel(_ settings: AppleLanguageModelSettings) -> any AIKitProviders.LanguageModel
+  /// On-device speech to text, in the user's language.
+  func transcription() -> any TranscriptionModel
+  /// On-device speech to text in `locale`'s language.
+  func transcription(locale: Locale) -> any TranscriptionModel
 }
 
 public struct AppleProviderClient: AppleProvider, Sendable {
@@ -50,6 +54,14 @@ public struct AppleProviderClient: AppleProvider, Sendable {
 
   public func languageModel(_ settings: AppleLanguageModelSettings) -> any AIKitProviders.LanguageModel {
     AppleLanguageModel(settings: settings)
+  }
+
+  public func transcription() -> any TranscriptionModel {
+    transcription(locale: .current)
+  }
+
+  public func transcription(locale: Locale) -> any TranscriptionModel {
+    AppleTranscriptionModel(locale: locale)
   }
 }
 

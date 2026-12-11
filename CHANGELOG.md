@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PromptInputPhotosButton`: a `+` menu item that turns the menu into a photo panel over the
   keyboard and hands back the photos picked.
 - `promptInputModelPicker(_:selection:)`: model and reasoning-level picker in the composer.
+- `promptInputDictation(_:)`: a microphone in the composer that dictates with any
+  `TranscriptionModel`. Tap it to talk hands-free, then stop to put the text in the field or send
+  to send it; or hold it to talk, let go to send, and slide left before letting go to cancel.
+- `apple.transcription()` and `apple.transcription(locale:)`: speech to text on device with the
+  system's speech model.
 
 ### Changed
 
@@ -39,6 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `onAdd:` on `PromptInput`, `chatComposer(...)`, `promptInputBottomBar(...)` and
   `PromptInputStyleConfiguration`. Use `promptInputAddMenu { … }`.
+
+### Fixed
+
+- Pressing the composer lights its glass as one surface, instead of a second, rounder one inside it.
 
 ## [0.1.0] - 2026-02-24
 

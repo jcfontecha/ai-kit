@@ -11,6 +11,7 @@
 		0D697E882EFFDD960010CF71 /* AIKitOpenRouter in Frameworks */ = {isa = PBXBuildFile; productRef = 0D697E872EFFDD960010CF71 /* AIKitOpenRouter */; };
 		0D69AA132F010B690010CF71 /* MarkdownUI in Frameworks */ = {isa = PBXBuildFile; productRef = 0D69AA122F00F5E10010CF71 /* MarkdownUI */; };
 		0D69AA142F0200A40010CF71 /* AIKitElements in Frameworks */ = {isa = PBXBuildFile; productRef = 0D69AA152F0200A40010CF71 /* AIKitElements */; };
+		0D69AB012F1000000010CF71 /* AIKitApple in Frameworks */ = {isa = PBXBuildFile; productRef = 0D69AB022F1000000010CF71 /* AIKitApple */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -61,6 +62,7 @@
 			files = (
 				0D697E842EFFDD960010CF71 /* AIKit in Frameworks */,
 				0D69AA142F0200A40010CF71 /* AIKitElements in Frameworks */,
+				0D69AB012F1000000010CF71 /* AIKitApple in Frameworks */,
 				0D697E882EFFDD960010CF71 /* AIKitOpenRouter in Frameworks */,
 				0D69AA132F010B690010CF71 /* MarkdownUI in Frameworks */,
 			);
@@ -125,6 +127,7 @@
 			packageProductDependencies = (
 				0D697E832EFFDD960010CF71 /* AIKit */,
 				0D69AA152F0200A40010CF71 /* AIKitElements */,
+				0D69AB022F1000000010CF71 /* AIKitApple */,
 				0D697E872EFFDD960010CF71 /* AIKitOpenRouter */,
 				0D69AA122F00F5E10010CF71 /* MarkdownUI */,
 			);
@@ -415,8 +418,10 @@
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
+				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate messages in the chat demos.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -459,8 +464,10 @@
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
+				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = YES;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dictate messages in the chat demos.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -673,6 +680,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 0D6980882EFFE6820010CF71 /* XCLocalSwiftPackageReference "../.." */;
 			productName = AIKitElements;
+		};
+		0D69AB022F1000000010CF71 /* AIKitApple */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 0D6980882EFFE6820010CF71 /* XCLocalSwiftPackageReference "../.." */;
+			productName = AIKitApple;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

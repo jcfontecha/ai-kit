@@ -6,6 +6,7 @@ import AppKit
 #endif
 
 import AIKit
+import AIKitApple
 import AIKitElements
 
 struct FreshChatDemoView: View {
@@ -80,6 +81,7 @@ struct FreshChatDemoView: View {
           onStop: { store.stop() }
         )
         .promptInputAddMenu { DemoAddMenu(attachments: $attachments) }
+        .promptInputDictation(apple.transcription())
         .promptInputModelPicker(DemoModels.all, selection: $modelSelection)
 
       if store.messages.isEmpty {
