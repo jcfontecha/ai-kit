@@ -429,7 +429,6 @@ public struct PromptInputField: View {
   public var onStop: () -> Void
 
   @Environment(\.promptInputSurfaceFocusRequest) private var surfaceFocusRequest
-  @Environment(\.promptInputSurfaceTakesRestingTaps) private var surfaceTakesRestingTaps
   @Environment(\.chatSheetDetentSelection) private var chatSheetDetentSelection
   @Environment(\.chatSheetSupportedDetents) private var chatSheetSupportedDetents
   @Environment(\.chatSheetKeepsExpandedOnSend) private var chatSheetKeepsExpandedOnSend
@@ -656,6 +655,7 @@ public struct PromptInputField: View {
   private var isExpanded: Bool {
     isFocused || isFullScreen || text.isEmpty == false || customHeader.isPresent
       || editing != nil || questionRequest != nil
+      || (attachments.isEmpty == false && surfaceFocusRequest == nil)
   }
 
   private var showsAttachmentsRow: Bool {
@@ -796,7 +796,7 @@ public struct PromptInputField: View {
       fillsHeight: isFullScreen,
       textSource: activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id)" } ?? "draft:\(dictationInsertions)",
       focusRequestToken: resolvedFocusRequestToken,
-      acceptsTouches: isExpanded || surfaceTakesRestingTaps == false,
+      acceptsTouches: isExpanded || surfaceFocusRequest == nil,
       onPasteImages: onPasteImages,
       onEditingChanged: { isEditing in
         isFocused = isEditing
@@ -1510,25 +1510,16 @@ private struct PromptInputGlassSurface: UIViewRepresentable {
 }
 #endif
 
-/// Bumped to open the field from around it: a tap on a resting card, or on the glass.
+/// Set by a surface drawn around the field that shows its attachments at rest and takes taps on
+/// the resting field (on iOS); bumped to open the field. Without one, attachments open the field.
 private struct PromptInputSurfaceFocusRequestKey: EnvironmentKey {
-  static let defaultValue = 0
-}
-
-/// Set by a surface whose glass takes taps on the resting field and opens it.
-private struct PromptInputSurfaceTakesRestingTapsKey: EnvironmentKey {
-  static let defaultValue = false
+  static let defaultValue: Int? = nil
 }
 
 extension EnvironmentValues {
-  var promptInputSurfaceFocusRequest: Int {
+  var promptInputSurfaceFocusRequest: Int? {
     get { self[PromptInputSurfaceFocusRequestKey.self] }
     set { self[PromptInputSurfaceFocusRequestKey.self] = newValue }
-  }
-
-  var promptInputSurfaceTakesRestingTaps: Bool {
-    get { self[PromptInputSurfaceTakesRestingTapsKey.self] }
-    set { self[PromptInputSurfaceTakesRestingTapsKey.self] = newValue }
   }
 }
 
@@ -1798,7 +1789,6 @@ private struct StandardPromptInput: View {
   private func surface(_ field: some View) -> some View {
     #if os(iOS)
     field
-      .environment(\.promptInputSurfaceTakesRestingTaps, true)
       .clipShape(surfaceShape)
       .background {
         PromptInputGlassSurface(tint: chatTheme.composer.surfaceTint, cornerRadius: cornerRadius) {
@@ -1849,11 +1839,6 @@ private struct StandardPromptInput: View {
     .onPreferenceChange(PromptInputDictationPromptKey.self) { prompt in
       withAnimation(.smooth(duration: 0.3)) { dictationPrompt = prompt }
     })
-    .padding(.horizontal, isExpanded ? 0 : compactInset)
-    .animation(.smooth(duration: 0.3), value: isExpanded)
-    // Out here, so the glass grows and shrinks with the question rather than snapping to its size.
-    .animation(.smooth(duration: 0.4), value: questionStore.activeRequest?.id)
-    .padding(.bottom, bottomInset)
     // Behind the glass, over the conversation, framed like the surface.
     .background(alignment: .topLeading) {
       PromptInputAttachmentPeek(
@@ -1861,9 +1846,12 @@ private struct StandardPromptInput: View {
         isHidden: isExpanded,
         onTap: { surfaceFocusRequest += 1 }
       )
-      .padding(.horizontal, isExpanded ? 0 : compactInset)
-      .padding(.bottom, bottomInset)
     }
+    .padding(.horizontal, isExpanded ? 0 : compactInset)
+    .animation(.smooth(duration: 0.3), value: isExpanded)
+    // Out here, so the glass grows and shrinks with the question rather than snapping to its size.
+    .animation(.smooth(duration: 0.4), value: questionStore.activeRequest?.id)
+    .padding(.bottom, bottomInset)
     // Behind the composer, so its glass sits on the blur. There only while it shows something: the
     // blur's paused animators kept under every resting composer stall XCTest's wait for an idle app.
     .background {

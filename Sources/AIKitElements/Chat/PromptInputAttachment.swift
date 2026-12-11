@@ -103,51 +103,43 @@ struct PromptInputAttachmentChip: View {
     case .file(let file) where Self.showsThumbnail(attachment):
       FileAttachmentPreview(attachment: file, size: Self.height, cornerRadius: Self.cornerRadius)
     case .file(let file):
-      HStack(spacing: 8) {
-        Image(systemName: "doc")
-          .font(.title3)
-          .foregroundStyle(.secondary)
-        VStack(alignment: .leading, spacing: 1) {
-          Text(file.filename ?? "File")
-            .font(.caption.weight(.semibold))
-          Text(Self.detail(of: file))
-            .font(.caption2)
+      card {
+        HStack(spacing: 8) {
+          Image(systemName: "doc")
+            .font(.title3)
             .foregroundStyle(.secondary)
+          VStack(alignment: .leading, spacing: 1) {
+            Text(file.filename ?? "File")
+              .font(.caption.weight(.semibold))
+            Text(Self.detail(of: file))
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+          .lineLimit(1)
         }
-        .lineLimit(1)
       }
-      .modifier(CardLayout(trailingPadding: trailingPadding, fill: fill, shape: shape))
     case .quote(let text):
-      HStack(spacing: 7) {
-        RoundedRectangle(cornerRadius: 1)
-          .fill(.secondary)
-          .frame(width: 2)
-        Text(text)
-          .font(.caption)
-          .lineLimit(2)
+      card {
+        HStack(spacing: 7) {
+          RoundedRectangle(cornerRadius: 1)
+            .fill(Color.aikitBlockquoteBar)
+            .frame(width: 2)
+          Text(text)
+            .font(.caption)
+            .lineLimit(2)
+        }
+        .fixedSize(horizontal: false, vertical: true)
       }
-      .fixedSize(horizontal: false, vertical: true)
-      .modifier(CardLayout(trailingPadding: trailingPadding, fill: fill, shape: shape))
     }
   }
 
-  /// Leaves room for the remove button.
-  private var trailingPadding: CGFloat {
-    onRemove == nil ? 10 : 24
-  }
-
-  private struct CardLayout<Fill: ShapeStyle>: ViewModifier {
-    let trailingPadding: CGFloat
-    let fill: Fill
-    let shape: RoundedRectangle
-
-    func body(content: Content) -> some View {
-      content
-        .padding(.leading, 10)
-        .padding(.trailing, trailingPadding)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(fill, in: shape)
-    }
+  /// A file or a quote on its card, leaving room for the remove button.
+  private func card(@ViewBuilder _ content: () -> some View) -> some View {
+    content()
+      .padding(.leading, 10)
+      .padding(.trailing, onRemove == nil ? 10 : 24)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+      .background(fill, in: shape)
   }
 
   /// "PDF · 2.1 MB": the file's kind, and its size when it's at hand.
