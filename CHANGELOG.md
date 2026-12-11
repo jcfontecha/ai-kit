@@ -36,13 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The composer is one surface: `+` moved inside it, and it rests as a single-line pill that opens
   into text above a row of controls when focused or holding content. Long text can expand it to
   fill the screen. Send shows grayed out while there's nothing to send.
-- The composer's clear glass is tinted toward the background by default (white in light mode,
-  black in dark), lightly at rest and more once it opens (with a touch of frost on iOS), so a
-  conversation scrolling underneath shows through dimmed rather than competing with the composer.
-  `ChatTheme.composer` gains `restingTintOpacity`, `openTintOpacity` and `openFrost` to tune it. `ChatTheme.composer.surfaceTint`
-  still replaces the tint.
-- At rest the composer is a narrower pill (300pt at most) that widens to the full width when it
-  opens.
+- The composer is the system's regular glass, the same at rest and open, in light and dark.
+  `ChatTheme.composer.surfaceTint` colors it.
+- At rest the composer sits 12pt further in from each side, and widens when it opens.
 - `attachments` on `PromptInput`, `chatComposer(...)`, `promptInputBottomBar(...)` and
   `PromptInputStyleConfiguration` is now a `Binding<[PromptInputAttachment]>` (was
   `[ChatFilePart]`), so the composer can remove them. Wrap files with `.file(_:)`. Attachments no
