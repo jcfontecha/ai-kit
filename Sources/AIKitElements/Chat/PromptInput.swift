@@ -439,6 +439,7 @@ public struct PromptInputField: View {
   @Environment(\.promptInputCustomHeader) private var customHeader
   @Environment(\.promptInputQuestion) private var questionStore
   @Environment(\.promptInputDictationModel) private var dictationModel
+  @Environment(\.promptInputCiteRequest) private var citeRequest
   @Environment(\.openURL) private var openURL
 
   private let controlSize: CGFloat = 30
@@ -475,6 +476,8 @@ public struct PromptInputField: View {
   @State private var dictatedDraft: String?
   @State private var dictationStarts = 0
   @State private var showsMicrophoneAccessAlert = false
+  /// A quote on its way into the attachments: the field holds its comment, the draft waits.
+  @State private var citing: PromptInputCiting?
 
   private enum MicPress {
     /// The press started the recording; held past the delay, letting go sends.
@@ -514,7 +517,7 @@ public struct PromptInputField: View {
 
   public var body: some View {
     PromptInputLayout(isExpanded: isExpanded, fillsHeight: isFullScreen, isDictating: isDictating) {
-      if editing != nil || showsAttachmentsRow || customHeader.isPresent || questionRequest != nil {
+      if editing != nil || showsAttachmentsRow || customHeader.isPresent || questionRequest != nil || citing != nil {
         header
           .disabled(isLocked)
           .opacity(isDictating ? 0 : 1)
@@ -533,13 +536,13 @@ public struct PromptInputField: View {
         }
         .accessibilityHidden(isDictating)
         .layoutValue(key: PromptInputSlotKey.self, value: .field)
-      if (showsAddButton || isDictating || showsRestingControl), questionRequest == nil {
+      if (showsAddButton || isDictating || showsRestingControl), questionRequest == nil, citing == nil {
         leadingControl
           .layoutValue(key: PromptInputSlotKey.self, value: .add)
       }
       accessories
-        .disabled(isLocked || questionRequest != nil)
-        .opacity(isExpanded && isDictating == false && isFullScreen == false && questionRequest == nil ? 1 : 0)
+        .disabled(isLocked || questionRequest != nil || citing != nil)
+        .opacity(isExpanded && isDictating == false && isFullScreen == false && questionRequest == nil && citing == nil ? 1 : 0)
         .accessibilityHidden(isDictating)
         .layoutValue(key: PromptInputSlotKey.self, value: .accessories)
       if isDictating {
@@ -561,10 +564,12 @@ public struct PromptInputField: View {
     .preference(key: PromptInputExpandedKey.self, value: isExpanded)
     .preference(key: PromptInputFocusedKey.self, value: isFocused)
     .preference(key: PromptInputDictatingKey.self, value: isDictating)
+    .preference(key: PromptInputCitingKey.self, value: citing != nil)
     .preference(key: PromptInputDictationPromptKey.self, value: dictationPrompt)
     .animation(.snappy(duration: 0.2), value: trailingKind)
     .animation(.snappy(duration: 0.2), value: showsFullScreenToggle)
     .animation(.smooth(duration: 0.4), value: questionRequest?.id)
+    .animation(.smooth(duration: 0.3), value: citing?.id)
     .animation(.snappy(duration: 0.2), value: dictation.cancelsOnRelease)
     .sensoryFeedback(.selection, trigger: questionSelectionCount)
     .sensoryFeedback(.impact(weight: .medium), trigger: dictationStarts)
@@ -603,6 +608,12 @@ public struct PromptInputField: View {
     .onChange(of: questionRequest?.id, initial: true) { _, newID in
       questionAutoAdvanceTask?.cancel()
       questionSession = PromptInputQuestionSession(requestID: newID)
+      // A question takes the composer: a comment half written gives way to it.
+      if newID != nil { citing = nil }
+    }
+    .onChange(of: citeRequest?.id) { _, _ in
+      guard let citeRequest, questionRequest == nil else { return }
+      beginCiting(PromptInputCiting(quote: citeRequest.quote))
     }
     .onAppear {
       if editing != nil {
@@ -655,21 +666,23 @@ public struct PromptInputField: View {
   /// Attachments leave it resting; the style tucks them behind it.
   private var isExpanded: Bool {
     isFocused || isFullScreen || text.isEmpty == false || customHeader.isPresent
-      || editing != nil || questionRequest != nil
+      || editing != nil || questionRequest != nil || citing != nil
       || (attachments.isEmpty == false && surfaceFocusRequest == nil)
   }
 
+  /// While a comment is written the header shows only its quote.
   private var showsAttachmentsRow: Bool {
-    attachments.isEmpty == false && isExpanded
+    attachments.isEmpty == false && isExpanded && citing == nil
   }
 
   private var isBusy: Bool {
     status == .streaming || status == .submitted
   }
 
-  /// A reply in flight locks the composer, except to answer a question the agent is waiting on.
+  /// A reply in flight locks the composer, except to answer a question the agent is waiting on or
+  /// to finish a comment on a quote.
   private var isLocked: Bool {
-    isBusy && questionRequest == nil
+    isBusy && questionRequest == nil && citing == nil
   }
 
   private var isFieldDisabled: Bool {
@@ -715,6 +728,10 @@ public struct PromptInputField: View {
       if let editing {
         editingRow(editing)
       }
+      if let citing {
+        PromptInputCitingHeader(citing: citing, onCancel: cancelCiting)
+          .transition(.opacity)
+      }
       if let headerView = customHeader.view, customHeader.isPresent {
         headerView
       }
@@ -746,11 +763,17 @@ public struct PromptInputField: View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 8) {
         ForEach(attachments) { attachment in
-          PromptInputAttachmentChip(attachment: attachment) {
-            withAnimation(.smooth(duration: 0.25)) {
-              attachments.removeAll { $0.id == attachment.id }
+          PromptInputAttachmentChip(
+            attachment: attachment,
+            onRemove: {
+              withAnimation(.smooth(duration: 0.25)) {
+                attachments.removeAll { $0.id == attachment.id }
+              }
+            },
+            onEdit: attachment.quote.map { quote in
+              { beginCiting(PromptInputCiting(quote: quote, attachmentID: attachment.id)) }
             }
-          }
+          )
           .transition(.opacity.combined(with: .scale(scale: 0.9)))
         }
       }
@@ -795,7 +818,9 @@ public struct PromptInputField: View {
       contentHeight: $iOSTextContentHeight,
       maxVisibleLines: 8,
       fillsHeight: isFullScreen,
-      textSource: activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id)" } ?? "draft:\(dictationInsertions)",
+      textSource: activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id)" }
+        ?? citing.map { "cite:\($0.id)" }
+        ?? "draft:\(dictationInsertions)",
       focusRequestToken: resolvedFocusRequestToken,
       acceptsTouches: isExpanded || surfaceFocusRequest == nil,
       onPasteImages: onPasteImages,
@@ -930,7 +955,7 @@ public struct PromptInputField: View {
 
   /// The microphone shows where send would, for a new message with no question waiting.
   private var showsMicrophone: Bool {
-    dictationModel != nil && trailingKind == .send && questionRequest == nil
+    dictationModel != nil && trailingKind == .send && questionRequest == nil && citing == nil
   }
 
   /// The microphone wears the `+` button's color, dimmed with it when `+` has no menu.
@@ -1181,7 +1206,7 @@ public struct PromptInputField: View {
   }
 
   private var trailingKind: TrailingKind {
-    if questionRequest != nil { return .send }
+    if questionRequest != nil || citing != nil { return .send }
     if isBusy { return .stop }
     if editing != nil { return .commit }
     return .send
@@ -1241,17 +1266,19 @@ public struct PromptInputField: View {
     .frame(minWidth: PromptInputLayout.controlSize, minHeight: PromptInputLayout.controlSize)
   }
 
-  /// Send, or Next and Submit while answering. One capsule for all three, so the circle stretches
-  /// into the pill instead of swapping for it.
+  /// Send, Next and Submit while answering, or Attach while commenting on a quote. One capsule for
+  /// all of them, so the circle stretches into the pill instead of swapping for it.
   private var sendButton: some View {
-    let label = questionPrimaryLabel
-    let isEnabled = label == nil ? sendEnabled : questionCanAdvance
+    let label = questionPrimaryLabel ?? citing?.actionLabel
+    let isEnabled = if questionRequest != nil { questionCanAdvance } else if citing != nil { true } else { sendEnabled }
     return Button {
-      if label == nil {
+      if questionRequest != nil {
+        advanceQuestion()
+      } else if citing != nil {
+        finishCiting()
+      } else {
         // Grayed out while there's nothing to send.
         onSend(takeText())
-      } else {
-        advanceQuestion()
       }
     } label: {
       ZStack {
@@ -1358,16 +1385,26 @@ public struct PromptInputField: View {
     return questionSession.index >= questionRequest.questions.count - 1
   }
 
-  /// While answering, the field holds the question's typed answer; the draft waits underneath.
+  /// While answering, the field holds the question's typed answer, and while citing, the comment on
+  /// the quote; the draft waits underneath.
   private var fieldText: Binding<String> {
-    guard let activeQuestion else { return $text }
-    return Binding(
-      get: { questionSession.draft(for: activeQuestion).customAnswer },
-      set: { questionSession.setCustomAnswer($0, for: activeQuestion) }
-    )
+    if let activeQuestion {
+      return Binding(
+        get: { questionSession.draft(for: activeQuestion).customAnswer },
+        set: { questionSession.setCustomAnswer($0, for: activeQuestion) }
+      )
+    }
+    if citing != nil {
+      return Binding(
+        get: { citing?.comment ?? "" },
+        set: { citing?.comment = $0 }
+      )
+    }
+    return $text
   }
 
   private var resolvedPlaceholder: String {
+    if citing != nil, questionRequest == nil { return PromptInputCiting.placeholder }
     guard let activeQuestion else { return placeholder }
     if activeQuestion.allowsCustomAnswer == false { return "Choose an option above" }
     if activeQuestion.options.isEmpty { return "Type your answer" }
@@ -1434,6 +1471,34 @@ public struct PromptInputField: View {
         questionSession.index = index
       }
     }
+  }
+
+  // MARK: Citing
+
+  /// The field takes the comment and the keyboard, the draft waiting underneath.
+  private func beginCiting(_ next: PromptInputCiting) {
+    guard isDictating == false else { return }
+    withAnimation(.smooth(duration: 0.3)) { citing = next }
+    scheduleFocus()
+  }
+
+  /// The quote goes into the attachments with its comment, or the attachment takes its new comment,
+  /// and the field is back on the draft with the keyboard still up.
+  private func finishCiting() {
+    guard let citing else { return }
+    let quote = citing.attachedQuote
+    withAnimation(.smooth(duration: 0.3)) {
+      if let id = citing.attachmentID, let index = attachments.firstIndex(where: { $0.id == id }) {
+        attachments[index].content = .quote(quote)
+      } else {
+        attachments.append(PromptInputAttachment(.quote(quote)))
+      }
+      self.citing = nil
+    }
+  }
+
+  private func cancelCiting() {
+    withAnimation(.smooth(duration: 0.3)) { citing = nil }
   }
 
   /// Clears the field for a send or a commit and hands back what was in it.
@@ -1551,6 +1616,15 @@ struct PromptInputDictatingKey: PreferenceKey {
   }
 }
 
+/// Whether the composer holds a comment on a quote (`onPromptInputCitingChange`).
+struct PromptInputCitingKey: PreferenceKey {
+  static var defaultValue: Bool { false }
+
+  static func reduce(value: inout Bool, nextValue: () -> Bool) {
+    value = value || nextValue()
+  }
+}
+
 public extension View {
   /// Calls `action` as the field of the composer inside this view gains or loses the keyboard. It
   /// answers for that field alone, whatever else on screen starts editing.
@@ -1563,6 +1637,13 @@ public extension View {
   /// lays something over the resting composer can step aside.
   func onPromptInputDictationChange(_ action: @escaping (Bool) -> Void) -> some View {
     onPreferenceChange(PromptInputDictatingKey.self) { action($0) }
+  }
+
+  /// Calls `action` as the composer inside this view starts or stops taking a comment on a quote
+  /// (Cite, or a tap on an attached quote). Meanwhile its trailing button attaches the quote, so a
+  /// host that lays its own button there can step aside.
+  func onPromptInputCitingChange(_ action: @escaping (Bool) -> Void) -> some View {
+    onPreferenceChange(PromptInputCitingKey.self) { action($0) }
   }
 }
 
@@ -2000,11 +2081,15 @@ public extension View {
     )
   }
 
+  /// The composer under `content`, a conversation. Given `attachments`, an assistant message's menu
+  /// offers Cite: the composer takes a comment on the message's words and attaches both as a quote,
+  /// and tapping an attached quote edits its comment. A host's own `assistantMessageOnCite` inside
+  /// takes Cite over.
   func chatComposer(
     text: Binding<String>,
     status: ChatStatus,
     placeholder: String = "Message",
-    attachments: Binding<[PromptInputAttachment]> = .constant([]),
+    attachments: Binding<[PromptInputAttachment]>? = nil,
     editing: PromptInputEditingContext? = nil,
     focusRequestID: Binding<Int>? = nil,
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
@@ -2033,7 +2118,7 @@ public extension View {
     text: Binding<String>,
     status: ChatStatus,
     placeholder: String = "Message",
-    attachments: Binding<[PromptInputAttachment]> = .constant([]),
+    attachments: Binding<[PromptInputAttachment]>? = nil,
     editing: PromptInputEditingContext? = nil,
     focusRequestID: Binding<Int>? = nil,
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
@@ -2060,7 +2145,7 @@ public extension View {
   func promptInputBottomBar(
     text: Binding<String>,
     status: ChatStatus,
-    attachments: Binding<[PromptInputAttachment]> = .constant([]),
+    attachments: Binding<[PromptInputAttachment]>? = nil,
     editing: PromptInputEditingContext? = nil,
     focusRequestID: Binding<Int>? = nil,
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
@@ -2090,7 +2175,7 @@ public extension View {
   func promptInputBottomBar<ExpandedBottomBar: View>(
     text: Binding<String>,
     status: ChatStatus,
-    attachments: Binding<[PromptInputAttachment]> = .constant([]),
+    attachments: Binding<[PromptInputAttachment]>? = nil,
     editing: PromptInputEditingContext? = nil,
     focusRequestID: Binding<Int>? = nil,
     onPasteImages: (([PlatformImage]) -> Void)? = nil,
@@ -2119,7 +2204,8 @@ private struct ChatComposerModifier: ViewModifier {
   @Binding var text: String
   let status: ChatStatus
   let placeholder: String
-  let attachments: Binding<[PromptInputAttachment]>
+  /// Nil when the host keeps no attachments: then there is nowhere to cite to.
+  let attachments: Binding<[PromptInputAttachment]>?
   let editing: PromptInputEditingContext?
   let focusRequestID: Binding<Int>?
   let onPasteImages: (([PlatformImage]) -> Void)?
@@ -2139,21 +2225,32 @@ private struct ChatComposerModifier: ViewModifier {
   @State private var expandedAccessoryID: UUID?
   /// Holding the microphone, "Release to send" takes the scroll-to-latest arrow's place.
   @State private var isHoldingToDictate = false
+  /// The latest Cite on a message in the conversation, for the composer to take up.
+  @State private var citeRequest: PromptInputCiteRequest?
+
+  /// The composer's own height, under the accessories' row in the bar.
+  @State private var promptInputHeight: CGFloat = 0
 
   private var accessoryIsExpanded: Bool { expandedAccessoryID != nil }
 
-  /// The accessories' pills, if there are any, above the composer.
+  /// The bar's padding around its stack, and the gap between the accessories' row and the composer.
+  private static let barPadding: CGFloat = 8
+  private static let stackSpacing: CGFloat = 8
+
+  /// Room for the accessories' pills, if there are any, above the composer. The pills themselves are drawn over
+  /// the bar (`accessoryLayer`), not in it.
   private var composerStack: some View {
-    VStack(spacing: 8) {
+    VStack(spacing: Self.stackSpacing) {
       if accessories.isEmpty == false {
-        PromptInputAccessoryRow(accessories: accessories, expandedID: $expandedAccessoryID)
-          .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .bottom)))
+        Color.clear
+          .frame(height: PromptInputAccessoryRow.pillHeight)
+          .accessibilityHidden(true)
       }
       PromptInput(
         text: $text,
         status: status,
         placeholder: placeholder,
-        attachments: attachments,
+        attachments: attachments ?? .constant([]),
         editing: editing,
         focusRequestID: focusRequestID,
         onPasteImages: onPasteImages,
@@ -2161,6 +2258,8 @@ private struct ChatComposerModifier: ViewModifier {
         onStop: onStop,
         expandedBottomBar: expandedBottomBar
       )
+      .environment(\.promptInputCiteRequest, citeRequest)
+      .onGeometryChange(for: CGFloat.self, of: \.size.height) { promptInputHeight = $0 }
       // Opening the composer folds the accessory's panel away.
       .onPreferenceChange(PromptInputExpandedKey.self) { composerIsOpen in
         if composerIsOpen { collapseAccessory() }
@@ -2175,6 +2274,21 @@ private struct ChatComposerModifier: ViewModifier {
         self.expandedAccessoryID = nil
       }
     }
+  }
+
+  /// The accessories' pills, over the room the bar keeps for them. They are drawn over the bar rather than in it:
+  /// the bar takes touches only inside its own frame, and a pill's panel grows up out of it over the conversation,
+  /// where its rows still need to take taps.
+  private var accessoryLayer: some View {
+    Group {
+      if accessories.isEmpty == false {
+        PromptInputAccessoryRow(accessories: accessories, expandedID: $expandedAccessoryID)
+          .padding(.horizontal, 12)
+          .padding(.bottom, Self.barPadding + promptInputHeight + Self.stackSpacing)
+          .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .bottom)))
+      }
+    }
+    .animation(.smooth(duration: 0.3), value: accessories.map(\.id))
   }
 
   /// While the accessory's panel is open, a tap on the conversation only folds it away.
@@ -2202,7 +2316,7 @@ private struct ChatComposerModifier: ViewModifier {
     let scrollButtonBottomPadding = max(0, resolvedHeight + scrollButtonGapAboveComposer)
 
     #if os(iOS)
-    content
+    citing(content)
       // **No `.ignoresSafeArea(.container, edges: .bottom)` here.** Taking the content under the
       // bottom container inset also takes it out of the keyboard inset the bar below is placed
       // against: measured 2026-09-11 on iOS 26.5, the bar landed 25.3pt under the raised
@@ -2224,7 +2338,7 @@ private struct ChatComposerModifier: ViewModifier {
       .safeAreaBar(edge: .bottom) {
         composerStack
           .padding(.horizontal, 12)
-          .padding(.vertical, 8)
+          .padding(.vertical, Self.barPadding)
           .background {
             GeometryReader { proxy in
               Color.clear
@@ -2235,6 +2349,7 @@ private struct ChatComposerModifier: ViewModifier {
             }
           }
       }
+      .overlay(alignment: .bottom) { accessoryLayer }
       .overlay(alignment: .bottom) {
         if showsScrollToLatestButton, isAtLatestForScrollButton == false, accessoryIsExpanded == false, isHoldingToDictate == false {
           Button {
@@ -2256,7 +2371,7 @@ private struct ChatComposerModifier: ViewModifier {
       .animation(.easeInOut(duration: 0.2), value: isAtLatestForScrollButton)
       .animation(.easeInOut(duration: 0.2), value: isHoldingToDictate)
     #else
-    content
+    citing(content)
       // `safeAreaInset` reserves the bar's height in the scroll view's bottom content inset;
       // `conversationBottomOverlayHeight` on top of it would reserve it twice.
       .conversationShowsScrollToLatestButton(showsScrollToLatestButton)
@@ -2268,8 +2383,8 @@ private struct ChatComposerModifier: ViewModifier {
       .safeAreaInset(edge: .bottom) {
         composerStack
           .padding(.horizontal, 12)
-          .padding(.top, 8)
-          .padding(.bottom, 8)
+          .padding(.top, Self.barPadding)
+          .padding(.bottom, Self.barPadding)
           .background {
             GeometryReader { proxy in
               Color.clear
@@ -2280,6 +2395,7 @@ private struct ChatComposerModifier: ViewModifier {
             }
           }
       }
+      .overlay(alignment: .bottom) { accessoryLayer }
       .overlay(alignment: .bottom) {
         if showsScrollToLatestButton, isAtLatestForScrollButton == false, accessoryIsExpanded == false, isHoldingToDictate == false {
           Button {
@@ -2306,6 +2422,19 @@ private struct ChatComposerModifier: ViewModifier {
   private func updateMeasuredHeight(_ newHeight: CGFloat) {
     measuredHeight = newHeight
     height?.wrappedValue = newHeight
+  }
+
+  /// With attachments to cite into, an assistant message's Cite hands its words to the composer.
+  @ViewBuilder
+  private func citing(_ content: Content) -> some View {
+    if attachments != nil {
+      content.assistantMessageOnCite { text, messageID in
+        citeRequest = PromptInputCiteRequest(quote: PromptInputQuote(
+          text: PromptInputQuote.plainText(fromMarkdown: text), messageID: messageID))
+      }
+    } else {
+      content
+    }
   }
 }
 
