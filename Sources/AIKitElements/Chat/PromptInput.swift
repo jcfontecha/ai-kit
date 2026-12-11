@@ -1687,10 +1687,12 @@ private struct StandardPromptInput: View {
     .animation(.smooth(duration: 0.4), value: questionStore.activeRequest?.id)
     .padding(.bottom, bottomInset)
     .shadow(color: .black.opacity(0.1), radius: 10, x: 0, y: 0)
-    // Behind the composer, so its glass sits on the blur.
+    // Behind the composer, so its glass sits on the blur. There only while it shows something: the
+    // blur's paused animators kept under every resting composer stall XCTest's wait for an idle app.
     .background {
-      if dictationModel != nil {
+      if dictationModel != nil, dictationPrompt != nil {
         PromptInputDictationPromptView(prompt: dictationPrompt)
+          .transition(.opacity)
       }
     }
   }

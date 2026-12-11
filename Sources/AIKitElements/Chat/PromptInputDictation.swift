@@ -325,7 +325,6 @@ struct PromptInputDictationPromptView: View {
 
   var body: some View {
     Color.clear
-      // Only a picture: left to accessibility, it was an element as wide as the screen over the conversation.
       .background(alignment: .bottom) { band.accessibilityHidden(true) }
       .overlay(alignment: .top) { label }
       .allowsHitTesting(false)
