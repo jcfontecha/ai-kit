@@ -11,9 +11,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build-macos-26:
+    name: Build (macOS 26)
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Swift version
+        run: swift --version
+
+      - name: Build
+        run: swift build
+
   build-and-test:
     name: Build and Test (macOS)
-    runs-on: macos-latest
+    # Snapshot tests need macOS 27: on 26, `ImageRenderer` drops content drawn on Liquid Glass.
+    runs-on: xcode-27
 
     steps:
       - name: Checkout
