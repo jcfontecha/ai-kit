@@ -24,6 +24,8 @@ let package = Package(
   dependencies: [
     .package(url: "https://github.com/markiv/SwiftUI-Shimmer.git", from: "1.5.1"),
     .package(url: "https://github.com/gonzalezreal/swift-markdown-ui.git", from: "2.0.0"),
+    // MarkdownUI's own parser, read directly to lay selectable message text out block by block.
+    .package(url: "https://github.com/swiftlang/swift-cmark", from: "0.4.0"),
     .package(url: "https://github.com/apple/swift-syntax.git", from: "602.0.0"),
   ],
   targets: [
@@ -36,6 +38,8 @@ let package = Package(
         "AIKit",
         .product(name: "Shimmer", package: "SwiftUI-Shimmer"),
         .product(name: "MarkdownUI", package: "swift-markdown-ui"),
+        .product(name: "cmark-gfm", package: "swift-cmark"),
+        .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
       ]
     ),
     .target(

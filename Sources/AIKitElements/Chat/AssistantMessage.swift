@@ -585,7 +585,8 @@ public struct AssistantMessage: View {
   @Environment(\.assistantMessageToolTransition) private var environmentToolTransition
   @Environment(\.assistantMessageOnCopy) private var environmentOnCopy
   @Environment(\.assistantMessageOnRegenerate) private var environmentOnRegenerate
-  @Environment(\.assistantMessageOnCite) private var environmentOnCite
+  @Environment(\.assistantMessageCiteHandlers) private var environmentCite
+  @Environment(\.conversationTextSelection) private var environmentTextSelection
   @Environment(\.chatTheme) private var chatTheme
 
   @State private var workStartTime: Date?
@@ -620,7 +621,7 @@ public struct AssistantMessage: View {
     let resolvedOnToolApprovalResponse = environmentOnToolApprovalResponse
     let resolvedOnCopy = environmentOnCopy
     let resolvedOnRegenerate = environmentOnRegenerate
-    let resolvedOnCite = environmentOnCite
+    let resolvedOnCite = environmentCite.message
     let groupingConfig = resolvedToolGrouping
     let excludedTools: Set<String> = groupingConfig.isAutomatic ? Set(resolvedToolRenderers.keys) : []
     let isActivelyWorking = AssistantPartGrouper.hasActiveWork(parts)
@@ -662,7 +663,7 @@ public struct AssistantMessage: View {
         AssistantMeasuredDurationCache.storeDuration(elapsed, for: messageID)
       }
     }
-    .contextMenu {
+    .messageContextMenu(isEnabled: usesTextSelection == false) {
       let copyText = assistantCopyText(parts)
       if copyText.isEmpty == false {
         Button("Copy") {
@@ -851,10 +852,31 @@ public struct AssistantMessage: View {
     return 12
   }
 
+  /// With `conversationTextSelection` on iOS, the message's words are selectable and their edit menu
+  /// takes the place of the whole-message menu. A host's own text renderer keeps the menu.
+  private var usesTextSelection: Bool {
+    #if os(iOS)
+    environmentTextSelection && environmentTextRenderer == nil
+    #else
+    false
+    #endif
+  }
+
   private func textView(_ text: String) -> AnyView {
     if let environmentTextRenderer {
       return environmentTextRenderer(text)
     }
+    #if os(iOS)
+    if environmentTextSelection {
+      let messageID = messageID
+      let actions = MessageTextActions(
+        copy: environmentOnCopy.map { onCopy in { onCopy($0, messageID) } },
+        cite: environmentCite.selection.map { cite in { cite($0, messageID) } },
+        regenerate: environmentOnRegenerate.map { regenerate in { regenerate(messageID) } }
+      )
+      return AnyView(SelectableMessageMarkdown(markdown: text, style: chatTheme.markdown.style, actions: actions))
+    }
+    #endif
     return AnyView(AssistantMarkdown(text: text, style: chatTheme.markdown.style))
   }
 
@@ -865,6 +887,18 @@ public struct AssistantMessage: View {
     if let environmentTextRenderer {
       return environmentTextRenderer(text)
     }
+    #if os(iOS)
+    if environmentTextSelection {
+      let messageID = messageID
+      let actions = MessageTextActions(copy: environmentOnCopy.map { onCopy in { onCopy($0, messageID) } })
+      return AnyView(SelectableMessageMarkdown(
+        markdown: text,
+        isSecondary: true,
+        style: chatTheme.markdown.style,
+        actions: actions
+      ))
+    }
+    #endif
     return AnyView(AssistantMarkdown(text: text, isSecondary: true, style: chatTheme.markdown.style))
   }
 
@@ -914,11 +948,18 @@ private struct AssistantMessageOnRegenerateKey: EnvironmentKey {
   static let defaultValue = AssistantMessageRegenerateActionStore(value: nil)
 }
 
-private struct AssistantMessageOnCiteKey: EnvironmentKey {
-  static let defaultValue = AssistantMessageCopyActionStore(value: nil)
+/// Cite's two paths: a whole message, as Markdown, from the message menu; and words someone selected,
+/// already plain, from the text's edit menu.
+struct AssistantMessageCiteHandlers: @unchecked Sendable {
+  var message: ((_ text: String, _ messageID: String?) -> Void)?
+  var selection: ((_ text: String, _ messageID: String?) -> Void)?
 }
 
-private extension EnvironmentValues {
+private struct AssistantMessageOnCiteKey: EnvironmentKey {
+  static let defaultValue = AssistantMessageCiteHandlers()
+}
+
+extension EnvironmentValues {
   var assistantMessageOnCopy: ((_ text: String, _ messageID: String?) -> Void)? {
     get { self[AssistantMessageOnCopyKey.self].value }
     set { self[AssistantMessageOnCopyKey.self] = .init(value: newValue) }
@@ -929,9 +970,9 @@ private extension EnvironmentValues {
     set { self[AssistantMessageOnRegenerateKey.self] = .init(value: newValue) }
   }
 
-  var assistantMessageOnCite: ((_ text: String, _ messageID: String?) -> Void)? {
-    get { self[AssistantMessageOnCiteKey.self].value }
-    set { self[AssistantMessageOnCiteKey.self] = .init(value: newValue) }
+  var assistantMessageCiteHandlers: AssistantMessageCiteHandlers {
+    get { self[AssistantMessageOnCiteKey.self] }
+    set { self[AssistantMessageOnCiteKey.self] = newValue }
   }
 }
 
@@ -945,9 +986,10 @@ public extension View {
   }
 
   /// Adds Cite to an assistant message's menu. `handler` gets the message's text, to attach to the
-  /// composer as a quote: `attachments.append(.quote(text))`.
+  /// composer as a quote: `attachments.append(.quote(text))`. With `conversationTextSelection`, Cite
+  /// is in the edit menu of selected words, and `handler` gets only those words.
   func assistantMessageOnCite(_ handler: @escaping (_ text: String, _ messageID: String?) -> Void) -> some View {
-    environment(\.assistantMessageOnCite, handler)
+    environment(\.assistantMessageCiteHandlers, .init(message: handler, selection: handler))
   }
 }
 

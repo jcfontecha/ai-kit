@@ -48,6 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ToolGrouping.alwaysVisibleDataTypes` and `keepingVisible(dataTypes:)`: `data-*` parts that never fold
   into a completed turn's `Worked for …` disclosure. They show above its header in the order they came, for
   parts a person must always see, such as a message they sent while the turn worked.
+- `conversationTextSelection(_:)`: on iOS a long press on a message's words starts the system's text
+  selection instead of opening the message menu. The edit menu has Copy, Cite (quoting only the selected
+  words), Regenerate on replies and Edit on the person's own messages, beside the system's items. Replies
+  keep their Markdown look, size and spacing; code blocks and tables keep their own views. Off by default.
+- `UserBubble(text:messageID:)`: the message the bubble's words belong to, for Cite.
 
 ### Changed
 

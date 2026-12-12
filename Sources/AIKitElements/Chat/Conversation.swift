@@ -317,6 +317,16 @@ public struct Conversation<MessageView: View>: View {
 
     @Environment(\.conversationOnEditUserMessage) private var onEditUserMessage
     @Environment(\.conversationUserMessageQuotes) private var userMessageQuotes
+    @Environment(\.conversationTextSelection) private var textSelection
+
+    /// With selectable words, Edit is in their edit menu instead of a long-press menu.
+    private var showsMessageMenu: Bool {
+      #if os(iOS)
+      textSelection == false || userText(message).isEmpty
+      #else
+      true
+      #endif
+    }
 
     var body: some View {
       switch message.role {
@@ -331,11 +341,12 @@ public struct Conversation<MessageView: View>: View {
               UserMessageQuoteCard(quote: quote)
             }
             if userText(message).isEmpty == false {
-              UserBubble(text: userText(message))
+              UserBubble(text: userText(message), messageID: message.id)
+                .environment(\.userBubbleOnEdit, onEditUserMessage.map { onEdit in { onEdit(message) } })
             }
           }
           .contentShape(Rectangle())
-          .contextMenu {
+          .messageContextMenu(isEnabled: showsMessageMenu) {
             if let onEditUserMessage {
               Button("Edit") {
                 onEditUserMessage(message)

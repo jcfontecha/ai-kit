@@ -2463,10 +2463,16 @@ private struct ChatComposerModifier: ViewModifier {
   @ViewBuilder
   private func citing(_ content: Content) -> some View {
     if attachments != nil {
-      content.assistantMessageOnCite { text, messageID in
-        citeRequest = PromptInputCiteRequest(quote: PromptInputQuote(
-          text: PromptInputQuote.plainText(fromMarkdown: text), messageID: messageID))
-      }
+      content.environment(\.assistantMessageCiteHandlers, .init(
+        message: { text, messageID in
+          citeRequest = PromptInputCiteRequest(quote: PromptInputQuote(
+            text: PromptInputQuote.plainText(fromMarkdown: text), messageID: messageID))
+        },
+        selection: { text, messageID in
+          // Selected words are already plain: quote them as they read.
+          citeRequest = PromptInputCiteRequest(quote: PromptInputQuote(text: text, messageID: messageID))
+        }
+      ))
     } else {
       content
     }
