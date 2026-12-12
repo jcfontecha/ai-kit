@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   above its bubble.
 - `UserMessageQuoteCard`: one such quote with its comment, for a host that draws a user message of its own.
 - `onPromptInputCitingChange(_:)`: tells a host when the composer starts or stops taking a comment.
+- `ChatTheme.Tool.failureStyle`: `.neutral` draws failed, denied and rejected tool work in the same
+  secondary colors as work that succeeded, the glyph and the words carrying the failure, instead of red
+  (`.destructive`, the default). Covers work rows, group summaries, `ToolPartReasoningView`, a failed
+  payload's code block and a rejected `ApprovalBanner`.
 
 ### Changed
 

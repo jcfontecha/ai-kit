@@ -13,6 +13,8 @@ public struct ApprovalBanner: View {
   public var onApprove: (() -> Void)?
   public var onReject: (() -> Void)?
 
+  @Environment(\.chatTheme) private var chatTheme
+
   public init(
     state: ApprovalBannerState,
     title: String = "Approval required",
@@ -62,18 +64,23 @@ public struct ApprovalBanner: View {
       case .rejected:
         Label("Rejected", systemImage: "xmark.octagon.fill")
           .font(.footnote.weight(.medium))
-          .foregroundStyle(.red)
+          .foregroundStyle(tintsRejection ? Color.red : Color.secondary)
       }
     }
     .padding(10)
     .glassSurface(cornerRadius: 12, interactive: false, tint: tint)
   }
 
+  /// A rejection is red unless the theme draws tool failures in their usual colors.
+  private var tintsRejection: Bool {
+    chatTheme.tool.failureStyle == .destructive
+  }
+
   private var iconTint: Color {
     switch state {
     case .requested: .orange
     case .approved: .green
-    case .rejected: .red
+    case .rejected: tintsRejection ? .red : .secondary
     }
   }
 
@@ -84,7 +91,7 @@ public struct ApprovalBanner: View {
     case .approved:
       return Color.green.opacity(0.10)
     case .rejected:
-      return Color.red.opacity(0.10)
+      return tintsRejection ? Color.red.opacity(0.10) : nil
     }
   }
 }

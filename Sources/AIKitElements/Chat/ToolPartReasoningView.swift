@@ -138,7 +138,7 @@ public struct ToolPartReasoningView: View {
       }
     } else {
       Text(labelText(resolvedStatusStrings))
-        .foregroundStyle(labelIsError ? .red : .secondary)
+        .foregroundStyle(labelIsError && chatTheme.tool.failureStyle == .destructive ? .red : .secondary)
     }
   }
 

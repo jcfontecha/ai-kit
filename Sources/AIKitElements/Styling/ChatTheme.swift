@@ -23,15 +23,28 @@ public struct ChatTheme: Sendable {
   }
 
   public struct Tool: Sendable {
+    /// How failed, denied and rejected tool work is drawn.
+    public enum FailureStyle: Sendable {
+      /// In red: the row's icon and words, a failed payload's code block, a rejected approval.
+      case destructive
+      /// In the same secondary colors as work that succeeded. The failure still shows, without color: the
+      /// `exclamationmark.circle` glyph, the words ("Edit failed", the error status string), the error code
+      /// block's warning header.
+      case neutral
+    }
+
     public var defaultStatusStrings: ToolStatusStrings
     public var defaultGrouping: ToolGrouping?
+    public var failureStyle: FailureStyle
 
     public init(
       defaultStatusStrings: ToolStatusStrings = .standard,
-      defaultGrouping: ToolGrouping? = .workLog
+      defaultGrouping: ToolGrouping? = .workLog,
+      failureStyle: FailureStyle = .destructive
     ) {
       self.defaultStatusStrings = defaultStatusStrings
       self.defaultGrouping = defaultGrouping
+      self.failureStyle = failureStyle
     }
   }
 

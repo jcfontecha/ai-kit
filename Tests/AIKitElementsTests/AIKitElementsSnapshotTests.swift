@@ -301,6 +301,38 @@ final class AIKitElementsSnapshotTests: XCTestCase {
     SnapshotTesting.assertSnapshotImage(view, size: size)
   }
 
+  func testSnapshot_toolFailure_neutral() {
+    let size = CGSize(width: 440, height: 300)
+    let failed = ChatToolPart(
+      toolCallID: "f-1",
+      toolName: "edit_file",
+      input: .object(["file_path": .string("Sources/App/Timeline.swift")]),
+      state: .outputError(errorText: "No match for the text to replace.")
+    )
+    let items: [WorkLogItem] = [
+      .tool(.init(
+        toolCallID: "f-2",
+        toolName: "read_file",
+        input: .object(["file_path": .string("Sources/App/Timeline.swift")]),
+        output: .string("struct Timeline {}"),
+        state: .outputAvailable(preliminary: false)
+      )),
+      .tool(failed),
+    ]
+    let view = snapshotRoot(
+      VStack(alignment: .leading, spacing: 12) {
+        ToolPartView(tool: failed, defaultOpen: true)
+        AssistantMessage(messageID: "f", parts: items.compactMap { item in
+          if case .tool(let tool) = item { return .tool(tool) }
+          return nil
+        })
+      }
+      .chatTheme(.init(tool: .init(failureStyle: .neutral))),
+      size: size
+    )
+    SnapshotTesting.assertSnapshotImage(view, size: size)
+  }
+
   private func codingAssistantSampleView() -> some View {
     let parts: [ChatMessagePart] = [
       .reasoning(.init(id: "r-1", text: "Inspecting CacheStore.swift", state: .done)),
