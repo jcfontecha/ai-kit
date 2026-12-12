@@ -141,7 +141,11 @@ struct MessageTextView: UIViewRepresentable {
   func makeCoordinator() -> Coordinator { Coordinator() }
 
   func makeUIView(context: Context) -> SelectableMessageTextView {
-    let view = SelectableMessageTextView(usingTextLayoutManager: true)
+    // The designated initializer, TextKit 2 by default (nothing here reads `layoutManager`, which
+    // would switch it to TextKit 1). `init(usingTextLayoutManager:)` is a class factory that, on a
+    // Swift subclass, skips the subclass's stored properties: `quoteBars` was garbage and the first
+    // update crashed.
+    let view = SelectableMessageTextView(frame: .zero)
     view.delegate = context.coordinator
     view.isEditable = false
     view.isSelectable = true

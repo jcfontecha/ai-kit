@@ -42,7 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   payload's code block and a rejected `ApprovalBanner`.
 - `ChatTheme.ComposerTheme.emptySendVisibility`: `.disabled` keeps send showing grayed out beside the
   dictation microphone while there's nothing to send, at rest and open, so the composer reads as a place to
-  type. The resting pill's lanes widen to fit both.
+  type. The resting pill's placeholder centers in the space between the controls, so a longer one still
+  fits beside both.
 - `ChatTheme.ComposerTheme.surfaceIsInteractive`: `false` keeps the composer's glass still under a touch, for
   a composer on a large surface such as a sheet.
 - `ToolGrouping.alwaysVisibleDataTypes` and `keepingVisible(dataTypes:)`: `data-*` parts that never fold
@@ -53,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   words), Regenerate on replies and Edit on the person's own messages, beside the system's items. Replies
   keep their Markdown look, size and spacing; code blocks and tables keep their own views. Off by default.
 - `UserBubble(text:messageID:)`: the message the bubble's words belong to, for Cite.
+- `ToolGrouping.answerToolNames` and `keepingWithAnswer(toolNames:)`: tools whose calls show part of the
+  answer (videos, pictures, a button to connect an account). They never fold into a completed turn's
+  `Worked for …` disclosure; they stay with the final response, under the fold's header, in the order they came.
 
 ### Changed
 

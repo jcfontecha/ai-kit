@@ -95,6 +95,11 @@ public struct ToolGrouping: Sendable {
   /// parts a person must always see, such as a message they sent while the turn was working.
   public var alwaysVisibleDataTypes: Set<String>
 
+  /// Tools whose call shows the person part of the answer (videos, pictures, a button to connect an
+  /// account). Their calls never fold into a completed turn's `Worked for …` disclosure: they stay with
+  /// the final response, under the fold's header, in the order they came.
+  public var answerToolNames: Set<String>
+
   /// Returns `true` when an adjacent pair of tool calls belongs in the same group.
   /// Only consecutive tool calls (optionally separated by reasoning when `includesReasoning`
   /// is `true`) are compared.
@@ -105,12 +110,14 @@ public struct ToolGrouping: Sendable {
     includesReasoning: Bool = false,
     foldsCompletedTurn: Bool = false,
     alwaysVisibleDataTypes: Set<String> = [],
+    answerToolNames: Set<String> = [],
     canGroup: @escaping @Sendable (_ previous: ChatToolPart, _ next: ChatToolPart) -> Bool
   ) {
     self.minimumCount = max(2, minimumCount)
     self.includesReasoning = includesReasoning
     self.foldsCompletedTurn = foldsCompletedTurn
     self.alwaysVisibleDataTypes = alwaysVisibleDataTypes
+    self.answerToolNames = answerToolNames
     self.canGroup = canGroup
   }
 
@@ -123,6 +130,18 @@ public struct ToolGrouping: Sendable {
   public func keepingVisible(dataTypes: Set<String>) -> ToolGrouping {
     var grouping = self
     grouping.alwaysVisibleDataTypes.formUnion(dataTypes)
+    return grouping
+  }
+
+  /// This grouping, with calls to these tools kept with a completed turn's final response instead of
+  /// folding (`answerToolNames`).
+  ///
+  /// ```swift
+  /// ChatTheme(tool: .init(defaultGrouping: .turnFold.keepingWithAnswer(toolNames: ["showImages"])))
+  /// ```
+  public func keepingWithAnswer(toolNames: Set<String>) -> ToolGrouping {
+    var grouping = self
+    grouping.answerToolNames.formUnion(toolNames)
     return grouping
   }
 
@@ -1125,8 +1144,10 @@ enum AssistantPartGrouper {
         if hasExcludedTool == false {
           var innerGrouping = grouping
           innerGrouping.foldsCompletedTurn = false
-          // Parts that must stay in sight leave the fold for the space above its header, in order.
+          // Parts that must stay in sight leave the fold for the space above its header, in order; calls
+          // that show part of the answer go with the final response, under the header.
           var keptParts: [AssistantGroupedPart] = []
+          var answerParts: [AssistantGroupedPart] = []
           var foldablePrefix: [ChatMessagePart] = []
           for (idx, part) in prefixParts.enumerated() {
             if case .data(let data) = part, grouping.alwaysVisibleDataTypes.contains(data.type) {
@@ -1134,6 +1155,8 @@ enum AssistantPartGrouper {
                 id: "part-\(idx + indexOffset)",
                 kind: .data(type: data.type, id: data.id, value: data.data)
               ))
+            } else if case .tool(let tool) = part, grouping.answerToolNames.contains(tool.toolName) {
+              answerParts.append(.init(id: "part-\(idx + indexOffset)", kind: .tool(tool)))
             } else {
               foldablePrefix.append(part)
             }
@@ -1154,7 +1177,7 @@ enum AssistantPartGrouper {
               excludedToolNames: excludedToolNames,
               indexOffset: finalResponseStartIndex
             )
-            return keptParts + [.init(id: "turn-fold", kind: .turnFold(foldedParts))] + suffixParts
+            return keptParts + [.init(id: "turn-fold", kind: .turnFold(foldedParts))] + answerParts + suffixParts
           }
         }
       }

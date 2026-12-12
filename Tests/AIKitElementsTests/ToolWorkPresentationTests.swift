@@ -379,6 +379,55 @@ final class ToolWorkPresentationTests: XCTestCase {
     XCTAssertEqual(order, ["tool", Self.steerType, "reasoning", "tool", "data-progress", Self.steerType, "work"])
   }
 
+  // MARK: - Turn fold with answer tools
+
+  private func turnWithAnswerTool() -> [ChatMessagePart] {
+    [
+      .tool(.init(toolCallID: "t1", toolName: "findVideos", state: .outputAvailable(preliminary: false))),
+      .text(.init(id: "mid", text: "Three stand out.", state: .done)),
+      .tool(.init(toolCallID: "t2", toolName: "showYouTubeVideo", state: .outputAvailable(preliminary: false))),
+      .tool(.init(toolCallID: "t3", toolName: "bash", state: .outputAvailable(preliminary: false))),
+      .tool(.init(toolCallID: "t4", toolName: "showImages", state: .outputAvailable(preliminary: false))),
+      .text(.init(id: "final", text: "These are the ones to beat.", state: .done)),
+    ]
+  }
+
+  func testTurnFoldKeepsAnswerToolsWithTheFinalResponseInOrder() {
+    let grouping = ToolGrouping.turnFold.keepingWithAnswer(toolNames: ["showYouTubeVideo", "showImages"])
+    let grouped = AssistantPartGrouper.group(turnWithAnswerTool(), grouping: grouping, showsReasoning: true)
+
+    XCTAssertEqual(grouped.map(\.id), ["turn-fold", "part-2", "part-4", "part-5"])
+    guard case .turnFold(let folded) = grouped[0].kind else {
+      return XCTFail("Expected the work to fold first")
+    }
+    let foldedTools = folded.flatMap { part -> [String] in
+      switch part.kind {
+      case .tool(let tool): return [tool.toolName]
+      case .workGroup(let items): return items.compactMap { if case .tool(let tool) = $0 { return tool.toolName }; return nil }
+      default: return []
+      }
+    }
+    XCTAssertEqual(Set(foldedTools), ["findVideos", "bash"], "Only work folds; answer tools stay out")
+    guard case .tool(let videos) = grouped[1].kind, case .tool(let images) = grouped[2].kind,
+          case .text("These are the ones to beat.") = grouped[3].kind else {
+      return XCTFail("Expected the answer tools, in order, then the final response")
+    }
+    XCTAssertEqual(videos.toolName, "showYouTubeVideo")
+    XCTAssertEqual(images.toolName, "showImages")
+  }
+
+  func testTurnFoldWithoutAnswerToolsFoldsEveryCall() {
+    let grouped = AssistantPartGrouper.group(turnWithAnswerTool(), grouping: .turnFold, showsReasoning: true)
+    XCTAssertEqual(grouped.map(\.id), ["turn-fold", "part-5"])
+  }
+
+  func testKeepingWithAnswerAddsToExistingNames() {
+    let grouping = ToolGrouping.turnFold
+      .keepingWithAnswer(toolNames: ["a"])
+      .keepingWithAnswer(toolNames: ["b"])
+    XCTAssertEqual(grouping.answerToolNames, ["a", "b"])
+  }
+
   func testKeepingVisibleAddsToExistingTypes() {
     let grouping = ToolGrouping.turnFold
       .keepingVisible(dataTypes: ["data-a"])

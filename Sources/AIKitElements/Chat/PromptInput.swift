@@ -1827,15 +1827,15 @@ struct PromptInputLayout: Layout {
       )
       height = y + Self.rowHeight + Self.bottomInset
     } else {
-      // Equal lanes either side keep the placeholder centered on the pill, `+` or not. The trailing
-      // lane widens when an attachment puts send beside the microphone.
-      let lane = max(controlLane, trailingLane)
-      let fieldWidth = max(0, width - lane * 2)
+      // The field spans the space between the lanes, so the placeholder sits centered between the
+      // controls, `+` or not. The trailing lane widens when send shows beside the microphone; equal
+      // lanes would take that width from both sides and cut a longer placeholder short.
+      let fieldWidth = max(0, width - controlLane - trailingLane)
       let fieldHeight = subview(.field)?.sizeThatFits(.init(width: fieldWidth, height: nil)).height ?? 0
       height = max(Self.collapsedHeight, fieldHeight + 24)
       let mid = height / 2
 
-      frames[.field] = CGRect(x: lane, y: mid - fieldHeight / 2, width: fieldWidth, height: fieldHeight)
+      frames[.field] = CGRect(x: controlLane, y: mid - fieldHeight / 2, width: fieldWidth, height: fieldHeight)
       frames[.add] = CGRect(x: Self.controlInset, y: mid - control / 2, width: control, height: control)
       frames[.trailing] = CGRect(
         x: width - Self.controlInset - trailingWidth,
