@@ -61,6 +61,22 @@ final class MessageTextLayoutTests: XCTestCase {
     XCTAssertEqual(kinds(segments(markdown)), ["text"])
   }
 
+  func testMarkdownUISegmentsCarryTheMessagesReferenceDefinitions() throws {
+    let markdown = """
+    Intro.
+
+    ![photo][image]
+
+    [image]: https://example.com/photo.png
+    [^1]: A footnote.
+    """
+    let image = try XCTUnwrap(segments(markdown).first { $0.source.contains("![photo][image]") })
+    guard case .markdown(let drawn) = image.content else { return XCTFail("the image stays with MarkdownUI") }
+    XCTAssertTrue(drawn.contains("[image]: https://example.com/photo.png"), "the reference resolves when MarkdownUI parses the slice")
+    XCTAssertFalse(drawn.contains("[^1]:"), "footnotes are not link definitions")
+    XCTAssertFalse(image.source.contains("[image]:"), "copy and cite read only the block itself")
+  }
+
   func testCodeTablesRulesTaskListsAndImagesStayWithMarkdownUI() {
     let markdown = """
     Before.

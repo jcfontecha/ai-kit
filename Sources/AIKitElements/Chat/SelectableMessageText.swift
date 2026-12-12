@@ -44,9 +44,24 @@ extension MessageTextStyle {
     )
   }
 
-  /// What a laid-out text depends on besides its source.
+  /// What a laid-out text depends on besides its source: sizes, colours and every spacing the theme sets.
   var layoutKey: String {
-    "\(bodySize)|\(boldText)|\(textColor.hashValue)|\(secondaryTextColor.hashValue)"
+    let scale = markdown.headingScale
+    return [
+      "\(bodySize)", "\(boldText)", "\(textColor.hashValue)", "\(secondaryTextColor.hashValue)",
+      "\(inlineCodeBackground.hashValue)", "\(markdown.lineSpacingEm)", "\(markdown.paragraphSpacingEm)",
+      "\(markdown.listItemSpacingEm)", "\(scale.h1),\(scale.h2),\(scale.h3),\(scale.h4),\(scale.h5),\(scale.h6)",
+    ].joined(separator: "|")
+  }
+
+  /// What a laid-out text depends on outside its own lines too: the links its references resolve to, whose
+  /// definitions can sit anywhere in the message.
+  static func linkKey(_ text: NSAttributedString) -> String {
+    var links: [String] = []
+    text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+      if let value { links.append("\(value)") }
+    }
+    return links.joined(separator: " ")
   }
 }
 
@@ -83,12 +98,13 @@ struct SelectableMessageMarkdown: View {
           case .text(let text, let insets):
             MessageTextView(
               text: text,
-              contentKey: segment.source + "|" + textStyle.layoutKey,
+              contentKey: segment.source + "|" + textStyle.layoutKey + "|" + MessageTextStyle.linkKey(text),
               insets: insets,
               actions: actions
             )
           case .markdown(let source):
             AssistantMarkdown(text: source, isSecondary: isSecondary, style: segmentStyle)
+              .contextMenu { blockMenu(for: segment.source) }
           }
         }
         .padding(.top, segment.spacingBefore)
@@ -96,6 +112,21 @@ struct SelectableMessageMarkdown: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(style.contentPadding)
+  }
+
+  /// Code, tables and pictures have no words to select, so a long press on one offers the message's actions for
+  /// that block: an answer that is only a code block keeps Copy, Cite and Regenerate.
+  @ViewBuilder
+  private func blockMenu(for source: String) -> some View {
+    Button("Copy") {
+      if let copy = actions.copy { copy(source) } else { UIPasteboard.general.string = source }
+    }
+    if let cite = actions.cite {
+      Button("Cite") { cite(source) }
+    }
+    if let regenerate = actions.regenerate {
+      Button("Regenerate") { regenerate() }
+    }
   }
 }
 

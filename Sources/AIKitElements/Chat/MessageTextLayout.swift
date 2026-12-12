@@ -79,6 +79,11 @@ enum MessageTextLayout {
       .replacingOccurrences(of: "\r\n", with: "\n")
       .replacingOccurrences(of: "\r", with: "\n")
     let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+    // Link reference definitions (`[image]: https://…`, not footnotes), which resolve references anywhere in the
+    // message.
+    let referenceDefinitions = lines
+      .filter { $0.range(of: #"^ {0,3}\[[^\]^][^\]]*\]:[ \t]*\S"#, options: .regularExpression) != nil }
+      .joined(separator: "\n")
 
     return MarkdownDocument.parse(source) { document -> [MessageTextSegment] in
       let metrics = MarginMetrics(style: style)
@@ -121,7 +126,10 @@ enum MessageTextLayout {
         guard let first = richRun.first, let last = richRun.last else { return }
         let gap = spacing(before: first)
         let text = source(from: first, to: last)
-        segments.append(.init(content: .markdown(text), source: text, spacingBefore: gap))
+        // MarkdownUI parses the slice again on its own: the message's reference definitions go with it (they draw
+        // nothing), or `![photo][image]` would show as written.
+        let markdown = referenceDefinitions.isEmpty ? text : text + "\n\n" + referenceDefinitions
+        segments.append(.init(content: .markdown(markdown), source: text, spacingBefore: gap))
         lastBottom = metrics.margins(last).bottom ?? 0
         richRun.removeAll()
       }
