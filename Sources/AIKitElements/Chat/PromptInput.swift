@@ -794,11 +794,13 @@ public struct PromptInputField: View {
     textView
       .overlay(alignment: .top) {
         if fieldText.wrappedValue.isEmpty {
-          // Centered on the pill while collapsed, then slides to the leading edge as it opens. A
-          // new placeholder replaces the old rather than crossfading through it, since the two sit
-          // in different places mid-move.
+          // Centered on the pill while collapsed, then slides to the leading edge as it opens. A new
+          // placeholder crossfades with the old in place, one text whose words change, so a host can
+          // change it often (and again mid-fade) without it snapping or moving the field. Typing
+          // takes it away at once; it fades back in once the field has settled.
           Text(resolvedPlaceholder)
-            .id(resolvedPlaceholder)
+            .contentTransition(.opacity)
+            .animation(.easeInOut(duration: 0.25), value: resolvedPlaceholder)
             .transition(.asymmetric(
               insertion: .opacity.animation(.smooth(duration: 0.25).delay(0.2)),
               removal: .opacity.animation(.easeOut(duration: 0.08))
@@ -969,9 +971,16 @@ public struct PromptInputField: View {
     addMenu == nil && showsAddButton ? PromptInputAddButton.unavailableOpacity : 1
   }
 
-  /// With a microphone, send only shows once there's something to send.
+  /// With a microphone, send only shows once there's something to send, unless the theme keeps it
+  /// showing grayed out (`ComposerTheme.emptySendVisibility`). Next, Submit and Attach always show.
   private var showsSendButton: Bool {
-    isDictating == false && (showsMicrophone == false || sendEnabled)
+    guard isDictating == false else { return false }
+    if questionRequest != nil || citing != nil || sendEnabled { return true }
+    switch chatTheme.composer.emptySendVisibility {
+    case .disabled?: return true
+    case .hidden?: return false
+    case nil: return showsMicrophone == false
+    }
   }
 
   private var dictationPrompt: PromptInputDictationPrompt? {
@@ -1306,11 +1315,15 @@ public struct PromptInputField: View {
       .background {
         Capsule().fill(isEnabled ? AnyShapeStyle(enabledControlBackground) : AnyShapeStyle(.quaternary))
       }
+      // Taps land anywhere in the row's control slot, not just on the drawn circle.
+      .frame(minWidth: PromptInputLayout.controlSize, minHeight: PromptInputLayout.controlSize)
       .contentShape(Capsule())
       .animation(.snappy(duration: 0.2), value: isEnabled)
     }
     .buttonStyle(.plain)
     .disabled(isEnabled == false)
+    // Grayed out at rest, a tap goes through to the glass behind and opens the field.
+    .allowsHitTesting(isEnabled || isExpanded)
     // In a lane as wide as the row's controls, so beside the microphone the circle keeps the same
     // gap from the edge as from the bottom.
     .frame(minWidth: PromptInputLayout.controlSize)
@@ -1539,9 +1552,11 @@ enum PromptInputSurface {
 
 #if os(iOS)
 /// The composer's interactive glass, from UIKit. It lights up only under touches that reach it, so
-/// at rest the text view lets them through, and a tap here opens the field.
+/// at rest the text view lets them through, and a tap here opens the field. Not interactive, it stays
+/// still under a touch and a tap still opens the field.
 private struct PromptInputGlassSurface: UIViewRepresentable {
   var tint: Color?
+  var isInteractive: Bool = true
   var cornerRadius: CGFloat
   var onTap: () -> Void
 
@@ -1558,11 +1573,15 @@ private struct PromptInputGlassSurface: UIViewRepresentable {
 
   func updateUIView(_ view: UIVisualEffectView, context: Context) {
     context.coordinator.onTap = onTap
-    // A new effect ends a press in flight, so only for a new tint.
-    guard view.effect == nil || context.coordinator.tint != tint else { return }
+    // A new effect ends a press in flight, so only for a new tint or interactivity.
+    guard view.effect == nil
+      || context.coordinator.tint != tint
+      || context.coordinator.isInteractive != isInteractive
+    else { return }
     context.coordinator.tint = tint
+    context.coordinator.isInteractive = isInteractive
     let effect = UIGlassEffect(style: .regular)
-    effect.isInteractive = true
+    effect.isInteractive = isInteractive
     effect.tintColor = tint.map { UIColor($0) }
     view.effect = effect
   }
@@ -1570,6 +1589,7 @@ private struct PromptInputGlassSurface: UIViewRepresentable {
   final class Coordinator: NSObject, UIGestureRecognizerDelegate {
     var onTap: () -> Void = {}
     var tint: Color?
+    var isInteractive = true
 
     @objc func tapped() { onTap() }
 
@@ -1897,7 +1917,11 @@ private struct StandardPromptInput: View {
     field
       .clipShape(surfaceShape)
       .background {
-        PromptInputGlassSurface(tint: chatTheme.composer.surfaceTint, cornerRadius: cornerRadius) {
+        PromptInputGlassSurface(
+          tint: chatTheme.composer.surfaceTint,
+          isInteractive: chatTheme.composer.surfaceIsInteractive,
+          cornerRadius: cornerRadius
+        ) {
           surfaceFocusRequest += 1
         }
       }
@@ -1905,7 +1929,10 @@ private struct StandardPromptInput: View {
     #else
     field
       .clipShape(surfaceShape)
-      .glassEffect(PromptInputSurface.glass(theme: chatTheme), in: surfaceShape)
+      .glassEffect(
+        PromptInputSurface.glass(theme: chatTheme, interactive: chatTheme.composer.surfaceIsInteractive),
+        in: surfaceShape
+      )
       .shadow(color: .black.opacity(0.1), radius: 10, x: 0, y: 0)
     #endif
   }

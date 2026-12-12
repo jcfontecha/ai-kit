@@ -40,9 +40,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   secondary colors as work that succeeded, the glyph and the words carrying the failure, instead of red
   (`.destructive`, the default). Covers work rows, group summaries, `ToolPartReasoningView`, a failed
   payload's code block and a rejected `ApprovalBanner`.
+- `ChatTheme.ComposerTheme.emptySendVisibility`: `.disabled` keeps send showing grayed out beside the
+  dictation microphone while there's nothing to send, at rest and open, so the composer reads as a place to
+  type. The resting pill's lanes widen to fit both.
+- `ChatTheme.ComposerTheme.surfaceIsInteractive`: `false` keeps the composer's glass still under a touch, for
+  a composer on a large surface such as a sheet.
 
 ### Changed
 
+- A new composer placeholder crossfades with the old one in place, instead of the old one vanishing before
+  the new one fades in. Changing it often, or again mid-fade, doesn't snap or move the field.
+- Send takes taps anywhere in its 36pt control slot. Grayed out on the resting composer, a tap on it opens the
+  composer.
 - `PromptInputAttachment.Content.quote` carries a `PromptInputQuote` instead of a `String`.
   `PromptInputAttachment.quote(_:comment:messageID:)` still builds one from text.
 - Cite takes a reply's words without their Markdown marks. Cite and Copy keep a reply's paragraphs

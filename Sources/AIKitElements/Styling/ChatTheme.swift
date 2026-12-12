@@ -90,15 +90,29 @@ public struct ChatTheme: Sendable {
     public var addButton: AddButtonTheme?
     /// Tints the composer's glass.
     public var surfaceTint: Color?
+    /// Whether the composer's glass answers a touch, swelling and lighting up under the finger (`true`, the
+    /// default). `false` keeps the glass still, for a composer on a large surface such as a sheet, where every
+    /// touch and scroll that starts on it would make it bounce. The small glass controls around it keep their
+    /// response.
+    public var surfaceIsInteractive: Bool
+    /// How send shows while there's nothing to send. `nil`, the default: grayed out, except beside a dictation
+    /// microphone, where only the microphone shows until there's something to send. `.disabled`: grayed out beside
+    /// the microphone too, at rest and open, so the composer reads as a place to type. `.hidden`: only once there's
+    /// something to send. Answering a question or commenting on a quote, its button always shows.
+    public var emptySendVisibility: ControlVisibility?
 
     public init(
       sendButton: ControlTheme? = nil,
       addButton: AddButtonTheme? = nil,
-      surfaceTint: Color? = nil
+      surfaceTint: Color? = nil,
+      surfaceIsInteractive: Bool = true,
+      emptySendVisibility: ControlVisibility? = nil
     ) {
       self.sendButton = sendButton
       self.addButton = addButton
       self.surfaceTint = surfaceTint
+      self.surfaceIsInteractive = surfaceIsInteractive
+      self.emptySendVisibility = emptySendVisibility
     }
   }
 
