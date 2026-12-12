@@ -333,6 +333,40 @@ final class AIKitElementsSnapshotTests: XCTestCase {
     SnapshotTesting.assertSnapshotImage(view, size: size)
   }
 
+  /// An app's own tool rows and data parts under `.turnFold`: the steered message stays above "Worked for", the
+  /// rest folds away, the final response shows.
+  func testSnapshot_turnFold_hostRenderersKeepSteerVisible() {
+    let size = CGSize(width: 440, height: 260)
+    let parts: [ChatMessagePart] = [
+      .tool(.init(toolCallID: "h-1", toolName: "search_clips", state: .outputAvailable(preliminary: false))),
+      .data(.init(type: "data-steer", id: "s", data: .object(["text": .string("Use the second take")]))),
+      .tool(.init(toolCallID: "h-2", toolName: "cut_clip", state: .outputAvailable(preliminary: false))),
+      .data(.init(type: "data-note", id: "n", data: .object(["text": .string("Folded note")]))),
+      .text(.init(id: "final", text: "Cut the second take into the intro.", state: .done)),
+    ]
+    let view = snapshotRoot(
+      AssistantMessage(messageID: "host-fold", parts: parts, workDuration: 42)
+        .assistantMessageDefaultToolRenderer { context in
+          AnyView(Text("Host row \(context.tool.toolName)").foregroundStyle(.blue))
+        }
+        .assistantMessageDataRenderer("data-steer") { context in
+          UserBubble(text: Self.text(in: context.value))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .assistantMessageDataRenderer("data-note") { context in
+          Text(Self.text(in: context.value))
+        }
+        .chatTheme(.init(tool: .init(defaultGrouping: .turnFold.keepingVisible(dataTypes: ["data-steer"])))),
+      size: size
+    )
+    SnapshotTesting.assertSnapshotImage(view, size: size)
+  }
+
+  private static func text(in value: JSONValue) -> String {
+    guard case .object(let object) = value, case .string(let text)? = object["text"] else { return "" }
+    return text
+  }
+
   private func codingAssistantSampleView() -> some View {
     let parts: [ChatMessagePart] = [
       .reasoning(.init(id: "r-1", text: "Inspecting CacheStore.swift", state: .done)),

@@ -90,6 +90,11 @@ public struct ToolGrouping: Sendable {
   /// final response visible.
   public var foldsCompletedTurn: Bool
 
+  /// `data-*` part types that never fold into a completed turn's `Worked for …` disclosure. They show
+  /// above its header, in the order they came, drawn by their `assistantMessageDataRenderer`. For
+  /// parts a person must always see, such as a message they sent while the turn was working.
+  public var alwaysVisibleDataTypes: Set<String>
+
   /// Returns `true` when an adjacent pair of tool calls belongs in the same group.
   /// Only consecutive tool calls (optionally separated by reasoning when `includesReasoning`
   /// is `true`) are compared.
@@ -99,12 +104,26 @@ public struct ToolGrouping: Sendable {
     minimumCount: Int = 2,
     includesReasoning: Bool = false,
     foldsCompletedTurn: Bool = false,
+    alwaysVisibleDataTypes: Set<String> = [],
     canGroup: @escaping @Sendable (_ previous: ChatToolPart, _ next: ChatToolPart) -> Bool
   ) {
     self.minimumCount = max(2, minimumCount)
     self.includesReasoning = includesReasoning
     self.foldsCompletedTurn = foldsCompletedTurn
+    self.alwaysVisibleDataTypes = alwaysVisibleDataTypes
     self.canGroup = canGroup
+  }
+
+  /// This grouping, with parts of these `data-*` types kept out of a completed turn's fold
+  /// (`alwaysVisibleDataTypes`).
+  ///
+  /// ```swift
+  /// ChatTheme(tool: .init(defaultGrouping: .turnFold.keepingVisible(dataTypes: ["data-steer"])))
+  /// ```
+  public func keepingVisible(dataTypes: Set<String>) -> ToolGrouping {
+    var grouping = self
+    grouping.alwaysVisibleDataTypes.formUnion(dataTypes)
+    return grouping
   }
 
   /// Collapses runs of consecutive calls to the same tool name.
@@ -1026,11 +1045,14 @@ enum AssistantPartGrouper {
     }
   }
 
+  /// `indexOffset` numbers the parts' identities from there: grouping a slice of a message, its parts
+  /// keep the identities they have in the whole message.
   static func group(
     _ parts: [ChatMessagePart],
     grouping: ToolGrouping?,
     showsReasoning: Bool = true,
-    excludedToolNames: Set<String> = []
+    excludedToolNames: Set<String> = [],
+    indexOffset: Int = 0
   ) -> [AssistantGroupedPart] {
     if let grouping, grouping.foldsCompletedTurn, hasActiveWork(parts) == false {
       let lastWorkIndex = parts.lastIndex { part in
@@ -1061,20 +1083,36 @@ enum AssistantPartGrouper {
         if hasExcludedTool == false {
           var innerGrouping = grouping
           innerGrouping.foldsCompletedTurn = false
+          // Parts that must stay in sight leave the fold for the space above its header, in order.
+          var keptParts: [AssistantGroupedPart] = []
+          var foldablePrefix: [ChatMessagePart] = []
+          for (idx, part) in prefixParts.enumerated() {
+            if case .data(let data) = part, grouping.alwaysVisibleDataTypes.contains(data.type) {
+              keptParts.append(.init(
+                id: "part-\(idx + indexOffset)",
+                kind: .data(type: data.type, id: data.id, value: data.data)
+              ))
+            } else {
+              foldablePrefix.append(part)
+            }
+          }
           let foldedParts = group(
-            prefixParts,
+            foldablePrefix,
             grouping: innerGrouping,
             showsReasoning: showsReasoning,
             excludedToolNames: excludedToolNames
           )
           if foldedParts.isEmpty == false {
+            // Numbered from where the final response starts, so its parts keep the identities they had
+            // while the turn was live, and never share one with a kept part.
             let suffixParts = group(
               Array(parts[finalResponseStartIndex...]),
               grouping: innerGrouping,
               showsReasoning: showsReasoning,
-              excludedToolNames: excludedToolNames
+              excludedToolNames: excludedToolNames,
+              indexOffset: finalResponseStartIndex
             )
-            return [.init(id: "turn-fold", kind: .turnFold(foldedParts))] + suffixParts
+            return keptParts + [.init(id: "turn-fold", kind: .turnFold(foldedParts))] + suffixParts
           }
         }
       }
@@ -1117,9 +1155,9 @@ enum AssistantPartGrouper {
       for entry in entries {
         switch entry {
         case .tool(let idx, let tool):
-          result.append(.init(id: "part-\(idx)", kind: .tool(tool)))
+          result.append(.init(id: "part-\(idx + indexOffset)", kind: .tool(tool)))
         case .reasoning(let idx, _, let text, let isStreaming):
-          result.append(.init(id: "part-\(idx)", kind: .reasoning(text, isStreaming: isStreaming)))
+          result.append(.init(id: "part-\(idx + indexOffset)", kind: .reasoning(text, isStreaming: isStreaming)))
         }
       }
     }
@@ -1141,7 +1179,7 @@ enum AssistantPartGrouper {
           }
         }
         if items.isEmpty == false {
-          result.append(.init(id: "tools-\(first.partIndex)", kind: .workGroup(items)))
+          result.append(.init(id: "tools-\(first.partIndex + indexOffset)", kind: .workGroup(items)))
         }
       } else {
         emitIndividual(workBuffer)
@@ -1174,7 +1212,7 @@ enum AssistantPartGrouper {
           || ToolWorkPresentation.approvalResponseLabel(tool.state) != nil
           || excludedToolNames.contains(tool.toolName) {
           flushWork()
-          result.append(.init(id: "part-\(idx)", kind: .tool(tool)))
+          result.append(.init(id: "part-\(idx + indexOffset)", kind: .tool(tool)))
           continue
         }
         if let grouping {
@@ -1191,7 +1229,7 @@ enum AssistantPartGrouper {
           }
         } else {
           flushWork()
-          result.append(.init(id: "part-\(idx)", kind: .tool(tool)))
+          result.append(.init(id: "part-\(idx + indexOffset)", kind: .tool(tool)))
         }
 
       case .reasoning(let reasoning):
@@ -1209,7 +1247,7 @@ enum AssistantPartGrouper {
           workBuffer.append(.reasoning(idx: idx, id: reasoning.id, text: reasoning.text, isStreaming: isStreaming))
         } else {
           flushWork()
-          result.append(.init(id: "part-\(idx)", kind: .reasoning(reasoning.text, isStreaming: isStreaming)))
+          result.append(.init(id: "part-\(idx + indexOffset)", kind: .reasoning(reasoning.text, isStreaming: isStreaming)))
         }
 
       case .text(let text):
@@ -1217,22 +1255,22 @@ enum AssistantPartGrouper {
         flushFiles()
         flushWork()
         guard text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { continue }
-        result.append(.init(id: "part-\(idx)", kind: .text(text.text)))
+        result.append(.init(id: "part-\(idx + indexOffset)", kind: .text(text.text)))
 
       case .sourceURL(let source):
         flushFiles()
         flushWork()
-        result.append(.init(id: "part-\(idx)", kind: .sourceURL(url: source.url, title: source.title)))
+        result.append(.init(id: "part-\(idx + indexOffset)", kind: .sourceURL(url: source.url, title: source.title)))
 
       case .sourceDocument(let doc):
         flushFiles()
         flushWork()
-        result.append(.init(id: "part-\(idx)", kind: .sourceDocument(title: doc.title, filename: doc.filename, mediaType: doc.mediaType)))
+        result.append(.init(id: "part-\(idx + indexOffset)", kind: .sourceDocument(title: doc.title, filename: doc.filename, mediaType: doc.mediaType)))
 
       case .data(let data):
         flushFiles()
         flushWork()
-        result.append(.init(id: "part-\(idx)", kind: .data(type: data.type, id: data.id, value: data.data)))
+        result.append(.init(id: "part-\(idx + indexOffset)", kind: .data(type: data.type, id: data.id, value: data.data)))
       }
     }
 

@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   type. The resting pill's lanes widen to fit both.
 - `ChatTheme.ComposerTheme.surfaceIsInteractive`: `false` keeps the composer's glass still under a touch, for
   a composer on a large surface such as a sheet.
+- `ToolGrouping.alwaysVisibleDataTypes` and `keepingVisible(dataTypes:)`: `data-*` parts that never fold
+  into a completed turn's `Worked for …` disclosure. They show above its header in the order they came, for
+  parts a person must always see, such as a message they sent while the turn worked.
 
 ### Changed
 
@@ -52,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the new one fades in. Changing it often, or again mid-fade, doesn't snap or move the field.
 - Send takes taps anywhere in its 36pt control slot. Grayed out on the resting composer, a tap on it opens the
   composer.
+- Once a turn folds, its final response keeps the identity it had while the turn was live, so its views
+  aren't rebuilt as the fold appears.
 - `PromptInputAttachment.Content.quote` carries a `PromptInputQuote` instead of a `String`.
   `PromptInputAttachment.quote(_:comment:messageID:)` still builds one from text.
 - Cite takes a reply's words without their Markdown marks. Cite and Copy keep a reply's paragraphs
