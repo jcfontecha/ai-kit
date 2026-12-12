@@ -130,6 +130,22 @@ Conversation(messages: chat.messages, status: chat.status)
 `onPromptInputCitingChange` tells you when the composer starts or stops taking a comment, so a
 button you lay over its trailing slot can step aside for Attach.
 
+### Selectable messages
+
+On iOS, `conversationTextSelection()` lets people select a message's words with a long press, in place
+of the message menu. The edit menu shows Copy, then the conversation's own actions, then the system's:
+Cite quotes only the selected words (given `attachments`, or `assistantMessageOnCite`), Regenerate
+shows on replies with `assistantMessageOnRegenerate`, and Edit on the person's own messages with
+`conversationOnEditUserMessage`. Copy gives the words as they read, list markers included. Replies keep
+`AssistantMarkdown`'s look; code blocks and tables keep their own views and copy buttons. Links still
+open on a tap, and scrolling is unchanged.
+
+```swift
+Conversation(messages: chat.messages, status: chat.status)
+  .conversationTextSelection()
+  .chatComposer(text: $composerText, status: chat.status, attachments: $attachments, onSend: send, onStop: stop)
+```
+
 ## AssistantMessage
 
 `AssistantMessage` renders interleaved parts (text, reasoning, tools, sources, files).

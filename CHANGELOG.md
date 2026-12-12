@@ -36,9 +36,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   above its bubble.
 - `UserMessageQuoteCard`: one such quote with its comment, for a host that draws a user message of its own.
 - `onPromptInputCitingChange(_:)`: tells a host when the composer starts or stops taking a comment.
+- `ChatTheme.Tool.failureStyle`: `.neutral` draws failed, denied and rejected tool work in the same
+  secondary colors as work that succeeded, the glyph and the words carrying the failure, instead of red
+  (`.destructive`, the default). Covers work rows, group summaries, `ToolPartReasoningView`, a failed
+  payload's code block and a rejected `ApprovalBanner`.
+- `ChatTheme.ComposerTheme.emptySendVisibility`: `.disabled` keeps send showing grayed out beside the
+  dictation microphone while there's nothing to send, at rest and open, so the composer reads as a place to
+  type. The resting pill's placeholder centers in the space between the controls, so a longer one still
+  fits beside both.
+- `ChatTheme.ComposerTheme.surfaceIsInteractive`: `false` keeps the composer's glass still under a touch, for
+  a composer on a large surface such as a sheet.
+- `ToolGrouping.alwaysVisibleDataTypes` and `keepingVisible(dataTypes:)`: `data-*` parts that never fold
+  into a completed turn's `Worked for …` disclosure. They show above its header in the order they came, for
+  parts a person must always see, such as a message they sent while the turn worked.
+- `conversationTextSelection(_:)`: on iOS a long press on a message's words starts the system's text
+  selection instead of opening the message menu. The edit menu has Copy, Cite (quoting only the selected
+  words), Regenerate on replies and Edit on the person's own messages, beside the system's items. Replies
+  keep their Markdown look, size and spacing; code blocks and tables keep their own views. Off by default.
+- `UserBubble(text:messageID:)`: the message the bubble's words belong to, for Cite.
+- `ToolGrouping.answerToolNames` and `keepingWithAnswer(toolNames:)`: tools whose calls show part of the
+  answer (videos, pictures, a button to connect an account). They never fold into a completed turn's
+  `Worked for …` disclosure; they stay with the final response, under the fold's header, in the order they came.
 
 ### Changed
 
+- A new composer placeholder crossfades with the old one in place, instead of the old one vanishing before
+  the new one fades in. Changing it often, or again mid-fade, doesn't snap or move the field.
+- Send takes taps anywhere in its 36pt control slot. Grayed out on the resting composer, a tap on it opens the
+  composer.
+- Once a turn folds, its final response keeps the identity it had while the turn was live, so its views
+  aren't rebuilt as the fold appears.
 - `PromptInputAttachment.Content.quote` carries a `PromptInputQuote` instead of a `String`.
   `PromptInputAttachment.quote(_:comment:messageID:)` still builds one from text.
 - Cite takes a reply's words without their Markdown marks. Cite and Copy keep a reply's paragraphs

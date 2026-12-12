@@ -302,4 +302,137 @@ final class ToolWorkPresentationTests: XCTestCase {
       return XCTFail("Expected every text part after the last work item to remain visible outside the fold")
     }
   }
+
+  // MARK: - Turn fold with always-visible data parts
+
+  private static let steerType = "data-steer"
+
+  private func turnWithSteer(finalState: ChatTextPart.State = .done) -> [ChatMessagePart] {
+    [
+      .tool(.init(toolCallID: "t1", toolName: "read_file", state: .outputAvailable(preliminary: false))),
+      .data(.init(type: Self.steerType, id: "s1", data: .object(["text": .string("Use the second take")]))),
+      .reasoning(.init(id: "r1", text: "Switching takes", state: .done)),
+      .tool(.init(toolCallID: "t2", toolName: "edit_file", state: .outputAvailable(preliminary: false))),
+      .data(.init(type: "data-progress", id: "p1", data: .object(["step": .number(2)]))),
+      .data(.init(type: Self.steerType, id: "s2", data: .object(["text": .string("And trim the intro")]))),
+      .tool(.init(toolCallID: "t3", toolName: "bash", state: .outputAvailable(preliminary: false))),
+      .text(.init(id: "final", text: "Done: second take, intro trimmed.", state: finalState)),
+    ]
+  }
+
+  func testTurnFoldKeepsAlwaysVisibleDataPartsAboveTheFoldInOrder() {
+    let grouping = ToolGrouping.turnFold.keepingVisible(dataTypes: [Self.steerType])
+    let grouped = AssistantPartGrouper.group(turnWithSteer(), grouping: grouping, showsReasoning: true)
+
+    XCTAssertEqual(grouped.map(\.id), ["part-1", "part-5", "turn-fold", "part-7"])
+    guard case .data(Self.steerType, "s1", _) = grouped[0].kind,
+          case .data(Self.steerType, "s2", _) = grouped[1].kind else {
+      return XCTFail("Expected both steered messages above the fold, in the order they came")
+    }
+    guard case .turnFold(let folded) = grouped[2].kind else {
+      return XCTFail("Expected the work to fold below the kept parts")
+    }
+    let foldedDataTypes = folded.compactMap { part -> String? in
+      if case .data(let type, _, _) = part.kind { return type }
+      return nil
+    }
+    XCTAssertEqual(foldedDataTypes, ["data-progress"], "Only types not kept visible fold away")
+    XCTAssertFalse(folded.contains { if case .data(Self.steerType, _, _) = $0.kind { return true }; return false })
+    guard case .text("Done: second take, intro trimmed.") = grouped[3].kind else {
+      return XCTFail("Expected the final response after the fold")
+    }
+  }
+
+  func testTurnFoldFinalResponseKeepsItsLiveIdentity() {
+    let grouping = ToolGrouping.turnFold.keepingVisible(dataTypes: [Self.steerType])
+    let live = AssistantPartGrouper.group(turnWithSteer(finalState: .streaming), grouping: grouping, showsReasoning: true)
+    let done = AssistantPartGrouper.group(turnWithSteer(), grouping: grouping, showsReasoning: true)
+    let liveTextID = live.first { if case .text = $0.kind { return true }; return false }?.id
+    let doneTextID = done.first { if case .text = $0.kind { return true }; return false }?.id
+    XCTAssertEqual(liveTextID, "part-7")
+    XCTAssertEqual(doneTextID, liveTextID)
+    XCTAssertEqual(Set(done.map(\.id)).count, done.count, "Identities stay unique beside kept parts")
+  }
+
+  func testTurnFoldWithoutKeptTypesFoldsEveryDataPart() {
+    let grouped = AssistantPartGrouper.group(turnWithSteer(), grouping: .turnFold, showsReasoning: true)
+    XCTAssertEqual(grouped.map(\.id), ["turn-fold", "part-7"])
+  }
+
+  func testLiveTurnLeavesKeptDataPartsWhereTheyCame() {
+    var parts = turnWithSteer()
+    parts.removeLast()
+    parts.append(.tool(.init(toolCallID: "t4", toolName: "bash", state: .inputAvailable)))
+    let grouping = ToolGrouping.turnFold.keepingVisible(dataTypes: [Self.steerType])
+    let grouped = AssistantPartGrouper.group(parts, grouping: grouping, showsReasoning: true)
+    XCTAssertFalse(grouped.contains { if case .turnFold = $0.kind { return true }; return false })
+    let order = grouped.map { part -> String in
+      switch part.kind {
+      case .data(let type, _, _): return type
+      case .workGroup: return "work"
+      case .tool: return "tool"
+      case .reasoning: return "reasoning"
+      default: return "other"
+      }
+    }
+    // As before kept types existed: finished single steps on their own, the live step in a work group.
+    XCTAssertEqual(order, ["tool", Self.steerType, "reasoning", "tool", "data-progress", Self.steerType, "work"])
+  }
+
+  // MARK: - Turn fold with answer tools
+
+  private func turnWithAnswerTool() -> [ChatMessagePart] {
+    [
+      .tool(.init(toolCallID: "t1", toolName: "findVideos", state: .outputAvailable(preliminary: false))),
+      .text(.init(id: "mid", text: "Three stand out.", state: .done)),
+      .tool(.init(toolCallID: "t2", toolName: "showYouTubeVideo", state: .outputAvailable(preliminary: false))),
+      .tool(.init(toolCallID: "t3", toolName: "bash", state: .outputAvailable(preliminary: false))),
+      .tool(.init(toolCallID: "t4", toolName: "showImages", state: .outputAvailable(preliminary: false))),
+      .text(.init(id: "final", text: "These are the ones to beat.", state: .done)),
+    ]
+  }
+
+  func testTurnFoldKeepsAnswerToolsWithTheFinalResponseInOrder() {
+    let grouping = ToolGrouping.turnFold.keepingWithAnswer(toolNames: ["showYouTubeVideo", "showImages"])
+    let grouped = AssistantPartGrouper.group(turnWithAnswerTool(), grouping: grouping, showsReasoning: true)
+
+    XCTAssertEqual(grouped.map(\.id), ["turn-fold", "part-2", "part-4", "part-5"])
+    guard case .turnFold(let folded) = grouped[0].kind else {
+      return XCTFail("Expected the work to fold first")
+    }
+    let foldedTools = folded.flatMap { part -> [String] in
+      switch part.kind {
+      case .tool(let tool): return [tool.toolName]
+      case .workGroup(let items): return items.compactMap { if case .tool(let tool) = $0 { return tool.toolName }; return nil }
+      default: return []
+      }
+    }
+    XCTAssertEqual(Set(foldedTools), ["findVideos", "bash"], "Only work folds; answer tools stay out")
+    guard case .tool(let videos) = grouped[1].kind, case .tool(let images) = grouped[2].kind,
+          case .text("These are the ones to beat.") = grouped[3].kind else {
+      return XCTFail("Expected the answer tools, in order, then the final response")
+    }
+    XCTAssertEqual(videos.toolName, "showYouTubeVideo")
+    XCTAssertEqual(images.toolName, "showImages")
+  }
+
+  func testTurnFoldWithoutAnswerToolsFoldsEveryCall() {
+    let grouped = AssistantPartGrouper.group(turnWithAnswerTool(), grouping: .turnFold, showsReasoning: true)
+    XCTAssertEqual(grouped.map(\.id), ["turn-fold", "part-5"])
+  }
+
+  func testKeepingWithAnswerAddsToExistingNames() {
+    let grouping = ToolGrouping.turnFold
+      .keepingWithAnswer(toolNames: ["a"])
+      .keepingWithAnswer(toolNames: ["b"])
+    XCTAssertEqual(grouping.answerToolNames, ["a", "b"])
+  }
+
+  func testKeepingVisibleAddsToExistingTypes() {
+    let grouping = ToolGrouping.turnFold
+      .keepingVisible(dataTypes: ["data-a"])
+      .keepingVisible(dataTypes: ["data-b"])
+    XCTAssertEqual(grouping.alwaysVisibleDataTypes, ["data-a", "data-b"])
+    XCTAssertTrue(grouping.foldsCompletedTurn)
+  }
 }

@@ -23,15 +23,28 @@ public struct ChatTheme: Sendable {
   }
 
   public struct Tool: Sendable {
+    /// How failed, denied and rejected tool work is drawn.
+    public enum FailureStyle: Sendable {
+      /// In red: the row's icon and words, a failed payload's code block, a rejected approval.
+      case destructive
+      /// In the same secondary colors as work that succeeded. The failure still shows, without color: the
+      /// `exclamationmark.circle` glyph, the words ("Edit failed", the error status string), the error code
+      /// block's warning header.
+      case neutral
+    }
+
     public var defaultStatusStrings: ToolStatusStrings
     public var defaultGrouping: ToolGrouping?
+    public var failureStyle: FailureStyle
 
     public init(
       defaultStatusStrings: ToolStatusStrings = .standard,
-      defaultGrouping: ToolGrouping? = .workLog
+      defaultGrouping: ToolGrouping? = .workLog,
+      failureStyle: FailureStyle = .destructive
     ) {
       self.defaultStatusStrings = defaultStatusStrings
       self.defaultGrouping = defaultGrouping
+      self.failureStyle = failureStyle
     }
   }
 
@@ -77,15 +90,29 @@ public struct ChatTheme: Sendable {
     public var addButton: AddButtonTheme?
     /// Tints the composer's glass.
     public var surfaceTint: Color?
+    /// Whether the composer's glass answers a touch, swelling and lighting up under the finger (`true`, the
+    /// default). `false` keeps the glass still, for a composer on a large surface such as a sheet, where every
+    /// touch and scroll that starts on it would make it bounce. The small glass controls around it keep their
+    /// response.
+    public var surfaceIsInteractive: Bool
+    /// How send shows while there's nothing to send. `nil`, the default: grayed out, except beside a dictation
+    /// microphone, where only the microphone shows until there's something to send. `.disabled`: grayed out beside
+    /// the microphone too, at rest and open, so the composer reads as a place to type. `.hidden`: only once there's
+    /// something to send. Answering a question or commenting on a quote, its button always shows.
+    public var emptySendVisibility: ControlVisibility?
 
     public init(
       sendButton: ControlTheme? = nil,
       addButton: AddButtonTheme? = nil,
-      surfaceTint: Color? = nil
+      surfaceTint: Color? = nil,
+      surfaceIsInteractive: Bool = true,
+      emptySendVisibility: ControlVisibility? = nil
     ) {
       self.sendButton = sendButton
       self.addButton = addButton
       self.surfaceTint = surfaceTint
+      self.surfaceIsInteractive = surfaceIsInteractive
+      self.emptySendVisibility = emptySendVisibility
     }
   }
 

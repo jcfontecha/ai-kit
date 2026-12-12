@@ -90,6 +90,16 @@ public struct ToolGrouping: Sendable {
   /// final response visible.
   public var foldsCompletedTurn: Bool
 
+  /// `data-*` part types that never fold into a completed turn's `Worked for …` disclosure. They show
+  /// above its header, in the order they came, drawn by their `assistantMessageDataRenderer`. For
+  /// parts a person must always see, such as a message they sent while the turn was working.
+  public var alwaysVisibleDataTypes: Set<String>
+
+  /// Tools whose call shows the person part of the answer (videos, pictures, a button to connect an
+  /// account). Their calls never fold into a completed turn's `Worked for …` disclosure: they stay with
+  /// the final response, under the fold's header, in the order they came.
+  public var answerToolNames: Set<String>
+
   /// Returns `true` when an adjacent pair of tool calls belongs in the same group.
   /// Only consecutive tool calls (optionally separated by reasoning when `includesReasoning`
   /// is `true`) are compared.
@@ -99,12 +109,40 @@ public struct ToolGrouping: Sendable {
     minimumCount: Int = 2,
     includesReasoning: Bool = false,
     foldsCompletedTurn: Bool = false,
+    alwaysVisibleDataTypes: Set<String> = [],
+    answerToolNames: Set<String> = [],
     canGroup: @escaping @Sendable (_ previous: ChatToolPart, _ next: ChatToolPart) -> Bool
   ) {
     self.minimumCount = max(2, minimumCount)
     self.includesReasoning = includesReasoning
     self.foldsCompletedTurn = foldsCompletedTurn
+    self.alwaysVisibleDataTypes = alwaysVisibleDataTypes
+    self.answerToolNames = answerToolNames
     self.canGroup = canGroup
+  }
+
+  /// This grouping, with parts of these `data-*` types kept out of a completed turn's fold
+  /// (`alwaysVisibleDataTypes`).
+  ///
+  /// ```swift
+  /// ChatTheme(tool: .init(defaultGrouping: .turnFold.keepingVisible(dataTypes: ["data-steer"])))
+  /// ```
+  public func keepingVisible(dataTypes: Set<String>) -> ToolGrouping {
+    var grouping = self
+    grouping.alwaysVisibleDataTypes.formUnion(dataTypes)
+    return grouping
+  }
+
+  /// This grouping, with calls to these tools kept with a completed turn's final response instead of
+  /// folding (`answerToolNames`).
+  ///
+  /// ```swift
+  /// ChatTheme(tool: .init(defaultGrouping: .turnFold.keepingWithAnswer(toolNames: ["showImages"])))
+  /// ```
+  public func keepingWithAnswer(toolNames: Set<String>) -> ToolGrouping {
+    var grouping = self
+    grouping.answerToolNames.formUnion(toolNames)
+    return grouping
   }
 
   /// Collapses runs of consecutive calls to the same tool name.
@@ -566,7 +604,8 @@ public struct AssistantMessage: View {
   @Environment(\.assistantMessageToolTransition) private var environmentToolTransition
   @Environment(\.assistantMessageOnCopy) private var environmentOnCopy
   @Environment(\.assistantMessageOnRegenerate) private var environmentOnRegenerate
-  @Environment(\.assistantMessageOnCite) private var environmentOnCite
+  @Environment(\.assistantMessageCiteHandlers) private var environmentCite
+  @Environment(\.conversationTextSelection) private var environmentTextSelection
   @Environment(\.chatTheme) private var chatTheme
 
   @State private var workStartTime: Date?
@@ -601,7 +640,7 @@ public struct AssistantMessage: View {
     let resolvedOnToolApprovalResponse = environmentOnToolApprovalResponse
     let resolvedOnCopy = environmentOnCopy
     let resolvedOnRegenerate = environmentOnRegenerate
-    let resolvedOnCite = environmentOnCite
+    let resolvedOnCite = environmentCite.message
     let groupingConfig = resolvedToolGrouping
     let excludedTools: Set<String> = groupingConfig.isAutomatic ? Set(resolvedToolRenderers.keys) : []
     let isActivelyWorking = AssistantPartGrouper.hasActiveWork(parts)
@@ -643,7 +682,7 @@ public struct AssistantMessage: View {
         AssistantMeasuredDurationCache.storeDuration(elapsed, for: messageID)
       }
     }
-    .contextMenu {
+    .messageContextMenu(isEnabled: usesTextSelection == false) {
       let copyText = assistantCopyText(parts)
       if copyText.isEmpty == false {
         Button("Copy") {
@@ -832,10 +871,31 @@ public struct AssistantMessage: View {
     return 12
   }
 
+  /// With `conversationTextSelection` on iOS, the message's words are selectable and their edit menu
+  /// takes the place of the whole-message menu. A host's own text renderer keeps the menu.
+  private var usesTextSelection: Bool {
+    #if os(iOS)
+    environmentTextSelection && environmentTextRenderer == nil
+    #else
+    false
+    #endif
+  }
+
   private func textView(_ text: String) -> AnyView {
     if let environmentTextRenderer {
       return environmentTextRenderer(text)
     }
+    #if os(iOS)
+    if environmentTextSelection {
+      let messageID = messageID
+      let actions = MessageTextActions(
+        copy: environmentOnCopy.map { onCopy in { onCopy($0, messageID) } },
+        cite: environmentCite.selection.map { cite in { cite($0, messageID) } },
+        regenerate: environmentOnRegenerate.map { regenerate in { regenerate(messageID) } }
+      )
+      return AnyView(SelectableMessageMarkdown(markdown: text, style: chatTheme.markdown.style, actions: actions))
+    }
+    #endif
     return AnyView(AssistantMarkdown(text: text, style: chatTheme.markdown.style))
   }
 
@@ -846,6 +906,18 @@ public struct AssistantMessage: View {
     if let environmentTextRenderer {
       return environmentTextRenderer(text)
     }
+    #if os(iOS)
+    if environmentTextSelection {
+      let messageID = messageID
+      let actions = MessageTextActions(copy: environmentOnCopy.map { onCopy in { onCopy($0, messageID) } })
+      return AnyView(SelectableMessageMarkdown(
+        markdown: text,
+        isSecondary: true,
+        style: chatTheme.markdown.style,
+        actions: actions
+      ))
+    }
+    #endif
     return AnyView(AssistantMarkdown(text: text, isSecondary: true, style: chatTheme.markdown.style))
   }
 
@@ -895,11 +967,18 @@ private struct AssistantMessageOnRegenerateKey: EnvironmentKey {
   static let defaultValue = AssistantMessageRegenerateActionStore(value: nil)
 }
 
-private struct AssistantMessageOnCiteKey: EnvironmentKey {
-  static let defaultValue = AssistantMessageCopyActionStore(value: nil)
+/// Cite's two paths: a whole message, as Markdown, from the message menu; and words someone selected,
+/// already plain, from the text's edit menu.
+struct AssistantMessageCiteHandlers: @unchecked Sendable {
+  var message: ((_ text: String, _ messageID: String?) -> Void)?
+  var selection: ((_ text: String, _ messageID: String?) -> Void)?
 }
 
-private extension EnvironmentValues {
+private struct AssistantMessageOnCiteKey: EnvironmentKey {
+  static let defaultValue = AssistantMessageCiteHandlers()
+}
+
+extension EnvironmentValues {
   var assistantMessageOnCopy: ((_ text: String, _ messageID: String?) -> Void)? {
     get { self[AssistantMessageOnCopyKey.self].value }
     set { self[AssistantMessageOnCopyKey.self] = .init(value: newValue) }
@@ -910,9 +989,9 @@ private extension EnvironmentValues {
     set { self[AssistantMessageOnRegenerateKey.self] = .init(value: newValue) }
   }
 
-  var assistantMessageOnCite: ((_ text: String, _ messageID: String?) -> Void)? {
-    get { self[AssistantMessageOnCiteKey.self].value }
-    set { self[AssistantMessageOnCiteKey.self] = .init(value: newValue) }
+  var assistantMessageCiteHandlers: AssistantMessageCiteHandlers {
+    get { self[AssistantMessageOnCiteKey.self] }
+    set { self[AssistantMessageOnCiteKey.self] = newValue }
   }
 }
 
@@ -926,9 +1005,10 @@ public extension View {
   }
 
   /// Adds Cite to an assistant message's menu. `handler` gets the message's text, to attach to the
-  /// composer as a quote: `attachments.append(.quote(text))`.
+  /// composer as a quote: `attachments.append(.quote(text))`. With `conversationTextSelection`, Cite
+  /// is in the edit menu of selected words, and `handler` gets only those words.
   func assistantMessageOnCite(_ handler: @escaping (_ text: String, _ messageID: String?) -> Void) -> some View {
-    environment(\.assistantMessageOnCite, handler)
+    environment(\.assistantMessageCiteHandlers, .init(message: handler, selection: handler))
   }
 }
 
@@ -1026,11 +1106,14 @@ enum AssistantPartGrouper {
     }
   }
 
+  /// `indexOffset` numbers the parts' identities from there: grouping a slice of a message, its parts
+  /// keep the identities they have in the whole message.
   static func group(
     _ parts: [ChatMessagePart],
     grouping: ToolGrouping?,
     showsReasoning: Bool = true,
-    excludedToolNames: Set<String> = []
+    excludedToolNames: Set<String> = [],
+    indexOffset: Int = 0
   ) -> [AssistantGroupedPart] {
     if let grouping, grouping.foldsCompletedTurn, hasActiveWork(parts) == false {
       let lastWorkIndex = parts.lastIndex { part in
@@ -1061,20 +1144,40 @@ enum AssistantPartGrouper {
         if hasExcludedTool == false {
           var innerGrouping = grouping
           innerGrouping.foldsCompletedTurn = false
+          // Parts that must stay in sight leave the fold for the space above its header, in order; calls
+          // that show part of the answer go with the final response, under the header.
+          var keptParts: [AssistantGroupedPart] = []
+          var answerParts: [AssistantGroupedPart] = []
+          var foldablePrefix: [ChatMessagePart] = []
+          for (idx, part) in prefixParts.enumerated() {
+            if case .data(let data) = part, grouping.alwaysVisibleDataTypes.contains(data.type) {
+              keptParts.append(.init(
+                id: "part-\(idx + indexOffset)",
+                kind: .data(type: data.type, id: data.id, value: data.data)
+              ))
+            } else if case .tool(let tool) = part, grouping.answerToolNames.contains(tool.toolName) {
+              answerParts.append(.init(id: "part-\(idx + indexOffset)", kind: .tool(tool)))
+            } else {
+              foldablePrefix.append(part)
+            }
+          }
           let foldedParts = group(
-            prefixParts,
+            foldablePrefix,
             grouping: innerGrouping,
             showsReasoning: showsReasoning,
             excludedToolNames: excludedToolNames
           )
           if foldedParts.isEmpty == false {
+            // Numbered from where the final response starts, so its parts keep the identities they had
+            // while the turn was live, and never share one with a kept part.
             let suffixParts = group(
               Array(parts[finalResponseStartIndex...]),
               grouping: innerGrouping,
               showsReasoning: showsReasoning,
-              excludedToolNames: excludedToolNames
+              excludedToolNames: excludedToolNames,
+              indexOffset: finalResponseStartIndex
             )
-            return [.init(id: "turn-fold", kind: .turnFold(foldedParts))] + suffixParts
+            return keptParts + [.init(id: "turn-fold", kind: .turnFold(foldedParts))] + answerParts + suffixParts
           }
         }
       }
@@ -1117,9 +1220,9 @@ enum AssistantPartGrouper {
       for entry in entries {
         switch entry {
         case .tool(let idx, let tool):
-          result.append(.init(id: "part-\(idx)", kind: .tool(tool)))
+          result.append(.init(id: "part-\(idx + indexOffset)", kind: .tool(tool)))
         case .reasoning(let idx, _, let text, let isStreaming):
-          result.append(.init(id: "part-\(idx)", kind: .reasoning(text, isStreaming: isStreaming)))
+          result.append(.init(id: "part-\(idx + indexOffset)", kind: .reasoning(text, isStreaming: isStreaming)))
         }
       }
     }
@@ -1141,7 +1244,7 @@ enum AssistantPartGrouper {
           }
         }
         if items.isEmpty == false {
-          result.append(.init(id: "tools-\(first.partIndex)", kind: .workGroup(items)))
+          result.append(.init(id: "tools-\(first.partIndex + indexOffset)", kind: .workGroup(items)))
         }
       } else {
         emitIndividual(workBuffer)
@@ -1174,7 +1277,7 @@ enum AssistantPartGrouper {
           || ToolWorkPresentation.approvalResponseLabel(tool.state) != nil
           || excludedToolNames.contains(tool.toolName) {
           flushWork()
-          result.append(.init(id: "part-\(idx)", kind: .tool(tool)))
+          result.append(.init(id: "part-\(idx + indexOffset)", kind: .tool(tool)))
           continue
         }
         if let grouping {
@@ -1191,7 +1294,7 @@ enum AssistantPartGrouper {
           }
         } else {
           flushWork()
-          result.append(.init(id: "part-\(idx)", kind: .tool(tool)))
+          result.append(.init(id: "part-\(idx + indexOffset)", kind: .tool(tool)))
         }
 
       case .reasoning(let reasoning):
@@ -1209,7 +1312,7 @@ enum AssistantPartGrouper {
           workBuffer.append(.reasoning(idx: idx, id: reasoning.id, text: reasoning.text, isStreaming: isStreaming))
         } else {
           flushWork()
-          result.append(.init(id: "part-\(idx)", kind: .reasoning(reasoning.text, isStreaming: isStreaming)))
+          result.append(.init(id: "part-\(idx + indexOffset)", kind: .reasoning(reasoning.text, isStreaming: isStreaming)))
         }
 
       case .text(let text):
@@ -1217,22 +1320,22 @@ enum AssistantPartGrouper {
         flushFiles()
         flushWork()
         guard text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { continue }
-        result.append(.init(id: "part-\(idx)", kind: .text(text.text)))
+        result.append(.init(id: "part-\(idx + indexOffset)", kind: .text(text.text)))
 
       case .sourceURL(let source):
         flushFiles()
         flushWork()
-        result.append(.init(id: "part-\(idx)", kind: .sourceURL(url: source.url, title: source.title)))
+        result.append(.init(id: "part-\(idx + indexOffset)", kind: .sourceURL(url: source.url, title: source.title)))
 
       case .sourceDocument(let doc):
         flushFiles()
         flushWork()
-        result.append(.init(id: "part-\(idx)", kind: .sourceDocument(title: doc.title, filename: doc.filename, mediaType: doc.mediaType)))
+        result.append(.init(id: "part-\(idx + indexOffset)", kind: .sourceDocument(title: doc.title, filename: doc.filename, mediaType: doc.mediaType)))
 
       case .data(let data):
         flushFiles()
         flushWork()
-        result.append(.init(id: "part-\(idx)", kind: .data(type: data.type, id: data.id, value: data.data)))
+        result.append(.init(id: "part-\(idx + indexOffset)", kind: .data(type: data.type, id: data.id, value: data.data)))
       }
     }
 

@@ -28,6 +28,7 @@ struct WorkLogRow<DetailContent: View>: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.assistantMessageToolIconResolver) private var iconResolver
+  @Environment(\.chatTheme) private var chatTheme
 
   @State private var displayedHeader: HeaderSnapshot
 
@@ -182,7 +183,7 @@ struct WorkLogRow<DetailContent: View>: View {
     HStack(spacing: 6) {
       (customIcon ?? iconResolver?(snapshot.iconName) ?? Image(systemName: snapshot.iconName))
         .font(.system(size: 15, weight: .medium))
-        .foregroundStyle(snapshot.isError ? Color.red : Color.secondary.opacity(0.85))
+        .foregroundStyle(tintsFailure(snapshot) ? Color.red : Color.secondary.opacity(0.85))
         .frame(width: 20, alignment: .center)
 
       labelContent(for: snapshot)
@@ -194,8 +195,8 @@ struct WorkLogRow<DetailContent: View>: View {
   private func labelContent(for snapshot: HeaderSnapshot) -> some View {
     let baseText = HStack(spacing: 5) {
       Text(snapshot.action)
-        .font(.body.weight(snapshot.isError ? .medium : .regular))
-        .foregroundStyle(snapshot.isError ? Color.red : Color.secondary)
+        .font(.body.weight(tintsFailure(snapshot) ? .medium : .regular))
+        .foregroundStyle(tintsFailure(snapshot) ? Color.red : Color.secondary)
         .lineLimit(1)
         .truncationMode(.tail)
         .layoutPriority(snapshot.detail == nil ? 0 : 1)
@@ -203,7 +204,7 @@ struct WorkLogRow<DetailContent: View>: View {
       if let detail = snapshot.detail, detail.isEmpty == false {
         Text(detail)
           .font(snapshot.usesMonospaceDetail ? .system(.body, design: .monospaced) : .body)
-          .foregroundStyle(snapshot.isError ? Color.red.opacity(0.8) : Color.secondary.opacity(0.75))
+          .foregroundStyle(tintsFailure(snapshot) ? Color.red.opacity(0.8) : Color.secondary.opacity(0.75))
           .lineLimit(1)
           .truncationMode(snapshot.prefersMiddleTruncation ? .middle : .tail)
       }
@@ -220,6 +221,11 @@ struct WorkLogRow<DetailContent: View>: View {
     } else {
       baseText
     }
+  }
+
+  /// A failure is red unless the theme draws failures in the row's usual colors.
+  private func tintsFailure(_ snapshot: HeaderSnapshot) -> Bool {
+    snapshot.isError && chatTheme.tool.failureStyle == .destructive
   }
 
   private var verticalSwipeTransition: AnyTransition {

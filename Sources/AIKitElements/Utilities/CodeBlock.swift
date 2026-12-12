@@ -20,6 +20,7 @@ public struct CodeBlock: View {
   public var maxHeight: CGFloat?
 
   @Environment(\.displayScale) private var displayScale
+  @Environment(\.chatTheme) private var chatTheme
 
   @State private var isWrapped: Bool
   @State private var didCopy: Bool = false
@@ -86,11 +87,11 @@ public struct CodeBlock: View {
       HStack(spacing: 5) {
         Image(systemName: headerIconName)
           .font(.system(size: 11, weight: .medium))
-          .foregroundStyle(isError ? Color.red : Color.secondary)
+          .foregroundStyle(tintsError ? Color.red : Color.secondary)
 
         Text(headerLabel(normalizedLanguage: normalizedLanguage))
           .font(.system(.caption2, design: .monospaced).weight(.medium))
-          .foregroundStyle(isError ? Color.red : Color.secondary)
+          .foregroundStyle(tintsError ? Color.red : Color.secondary)
           .lineLimit(1)
           .truncationMode(.middle)
       }
@@ -183,7 +184,7 @@ public struct CodeBlock: View {
       Text(trimmed)
         .font(.system(.footnote, design: .monospaced))
         .lineSpacing(3.5)
-        .foregroundStyle(.red)
+        .foregroundStyle(tintsError ? Color.red : Color.primary)
         .textSelection(.enabled)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -261,16 +262,21 @@ public struct CodeBlock: View {
     return DefaultCodeSyntaxHighlighter.displayLanguageName(language)
   }
 
+  /// An error is red unless the theme draws tool failures in their usual colors; its warning header stays.
+  private var tintsError: Bool {
+    isError && chatTheme.tool.failureStyle == .destructive
+  }
+
   private var surfaceColor: Color {
-    isError ? .aikitCodeErrorSurface : .aikitCodeSurface
+    tintsError ? .aikitCodeErrorSurface : .aikitCodeSurface
   }
 
   private var headerBackgroundColor: Color {
-    isError ? .aikitCodeErrorSurface : .aikitCodeHeaderSurface
+    tintsError ? .aikitCodeErrorSurface : .aikitCodeHeaderSurface
   }
 
   private var borderColor: Color {
-    isError ? .aikitCodeErrorBorder : .aikitCodeBorder
+    tintsError ? .aikitCodeErrorBorder : .aikitCodeBorder
   }
 }
 
