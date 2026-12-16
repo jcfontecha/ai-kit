@@ -84,6 +84,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PromptInputStyleConfiguration` is now a `Binding<[PromptInputAttachment]>` (was
   `[ChatFilePart]`), so the composer can remove them. Wrap files with `.file(_:)`. Attachments no
   longer open the composer; only focus does.
+- On macOS the composer is always open, with text that grows up to 10 lines above a row of smaller
+  controls. Return sends, Shift-Return and Option-Return start a new line, and Escape leaves an edit
+  or a comment on a quote. It takes focus when the window opens with nothing else focused. Its glass
+  stays still under the pointer, and `+`, the microphone and the model picker light up on hover.
+- On macOS the model picker is a menu: the models, then the selected model's reasoning levels.
+- On macOS the conversation and its composer share a centered column at most 720pt wide.
 
 ### Removed
 
@@ -95,6 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pressing the composer lights its glass as one surface, instead of a second, rounder one inside it.
 - Tapping the composer to open it no longer ends in a flash. On iOS its glass now fades the press
   glow out; before, it held the glow while the composer rose, then dropped it in a single frame.
+- On macOS, Return in the composer sends instead of selecting the text, and pasting or dropping an
+  image attaches it through `onPasteImages`.
 
 ## [0.1.0] - 2026-02-24
 

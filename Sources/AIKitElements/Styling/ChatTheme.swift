@@ -93,7 +93,7 @@ public struct ChatTheme: Sendable {
     /// Whether the composer's glass answers a touch, swelling and lighting up under the finger (`true`, the
     /// default). `false` keeps the glass still, for a composer on a large surface such as a sheet, where every
     /// touch and scroll that starts on it would make it bounce. The small glass controls around it keep their
-    /// response.
+    /// response. On macOS the composer's glass is always still.
     public var surfaceIsInteractive: Bool
     /// How send shows while there's nothing to send. `nil`, the default: grayed out, except beside a dictation
     /// microphone, where only the microphone shows until there's something to send. `.disabled`: grayed out beside

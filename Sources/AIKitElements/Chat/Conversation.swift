@@ -10,6 +10,12 @@ import AppKit
 private let conversationEndMarkerID = "aikit.conversation.end-marker"
 private let conversationContentSpaceName = "aikit.conversation.content"
 
+#if !os(iOS)
+/// On a Mac the messages and the composer share a centered column at most this wide, padding included,
+/// so lines stay readable in a wide window. The scroller stays at the window's edge.
+let conversationColumnWidth: CGFloat = 720
+#endif
+
 public struct Conversation<MessageView: View>: View {
   public var messages: [ChatMessage]
   public var status: ChatStatus
@@ -126,6 +132,8 @@ public struct Conversation<MessageView: View>: View {
             }
           }
           .padding(theme.spacing.contentPadding)
+          .frame(maxWidth: conversationColumnWidth)
+          .frame(maxWidth: .infinity)
 
           Color.clear
             .frame(height: 1)

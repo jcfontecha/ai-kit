@@ -1,0 +1,272 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The Mac composer's text: an AppKit text view that grows with what's typed, up to `maxVisibleLines`,
+/// then scrolls inside.
+///
+/// Return submits; Shift-Return and Option-Return start a new line. Escape goes to `onCancel`, and up
+/// the responder chain when that doesn't take it. Images pasted or dropped on it go to `onPasteImages`
+/// instead of the text.
+struct PromptInputMacTextView: NSViewRepresentable {
+  @Binding var text: String
+  let maxVisibleLines: Int
+  /// Changes when `text` is bound to a different value, such as a question's typed answer in place of
+  /// the draft, so the view takes the new text even mid-edit.
+  let textSource: String
+  let focusRequestToken: FocusRequestToken
+  let onPasteImages: (([NSImage]) -> Void)?
+  let onEditingChanged: (Bool) -> Void
+  let onSubmit: () -> Void
+  /// Escape. Returns whether it was taken.
+  let onCancel: () -> Bool
+
+  static let font = NSFont.preferredFont(forTextStyle: .body)
+  static let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
+
+  func makeCoordinator() -> Coordinator {
+    Coordinator(text: $text)
+  }
+
+  func makeNSView(context: Context) -> NSScrollView {
+    let textView = ComposerTextView(usingTextLayoutManager: true)
+    textView.isRichText = false
+    textView.importsGraphics = false
+    textView.allowsUndo = true
+    textView.drawsBackground = false
+    textView.focusRingType = .none
+    textView.font = Self.font
+    textView.textColor = .labelColor
+    textView.typingAttributes = [.font: Self.font, .foregroundColor: NSColor.labelColor]
+    textView.textContainerInset = .zero
+    textView.textContainer?.lineFragmentPadding = 0
+    textView.textContainer?.widthTracksTextView = true
+    textView.isVerticallyResizable = true
+    textView.isHorizontallyResizable = false
+    textView.autoresizingMask = [.width]
+    textView.minSize = .zero
+    textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+    textView.string = text
+    textView.delegate = context.coordinator
+
+    let scrollView = NSScrollView()
+    scrollView.drawsBackground = false
+    scrollView.contentView.drawsBackground = false
+    scrollView.borderType = .noBorder
+    scrollView.focusRingType = .none
+    scrollView.hasVerticalScroller = true
+    scrollView.hasHorizontalScroller = false
+    scrollView.autohidesScrollers = true
+    scrollView.documentView = textView
+
+    context.coordinator.lastTextSource = textSource
+    configure(textView, context: context)
+    return scrollView
+  }
+
+  func updateNSView(_ scrollView: NSScrollView, context: Context) {
+    guard let textView = scrollView.documentView as? ComposerTextView else { return }
+    let coordinator = context.coordinator
+    coordinator.rebind($text)
+    configure(textView, context: context)
+
+    if textSource != coordinator.lastTextSource {
+      coordinator.lastTextSource = textSource
+      coordinator.replaceText(in: textView, with: text)
+    } else if textView.string != text, textView.hasMarkedText() == false {
+      // Text set from outside (sent, a dictation landing, an edit starting); the user's own typing
+      // already matches.
+      coordinator.replaceText(in: textView, with: text)
+    }
+
+    textView.isEditable = context.environment.isEnabled
+
+    if focusRequestToken.shouldFocus, focusRequestToken != coordinator.lastFocusRequestToken {
+      coordinator.lastFocusRequestToken = focusRequestToken
+      DispatchQueue.main.async {
+        guard let window = textView.window, window.firstResponder !== textView else { return }
+        window.makeFirstResponder(textView)
+        textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+      }
+    }
+  }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+    guard let width = proposal.width, width.isFinite, width > 0,
+          let textView = nsView.documentView as? ComposerTextView else { return nil }
+    let maxHeight = Self.lineHeight * CGFloat(max(1, maxVisibleLines))
+    let height = min(max(textView.contentHeight(forWidth: width), Self.lineHeight), maxHeight)
+    return CGSize(width: width, height: height)
+  }
+
+  private func configure(_ textView: ComposerTextView, context: Context) {
+    textView.onPasteImages = onPasteImages
+    textView.onEditingChanged = onEditingChanged
+    context.coordinator.onSubmit = onSubmit
+    context.coordinator.onCancel = onCancel
+  }
+
+  @MainActor
+  final class Coordinator: NSObject, NSTextViewDelegate {
+    @Binding private var text: String
+    var onSubmit: () -> Void = {}
+    var onCancel: () -> Bool = { false }
+    var lastFocusRequestToken = FocusRequestToken(external: 0, internal: 0)
+    var lastTextSource = ""
+    /// The field's own: text replaced from outside (a send, a question's answer) drops only its history.
+    private let undoManager = UndoManager()
+
+    init(text: Binding<String>) {
+      self._text = text
+    }
+
+    func rebind(_ text: Binding<String>) {
+      _text = text
+    }
+
+    func replaceText(in textView: NSTextView, with newText: String) {
+      undoManager.removeAllActions()
+      let selection = textView.selectedRange()
+      textView.string = newText
+      let length = (newText as NSString).length
+      textView.setSelectedRange(NSRange(location: min(selection.location, length), length: 0))
+      textView.enclosingScrollView?.invalidateIntrinsicContentSize()
+    }
+
+    func undoManager(for view: NSTextView) -> UndoManager? {
+      undoManager
+    }
+
+    func textDidChange(_ notification: Notification) {
+      guard let textView = notification.object as? NSTextView else { return }
+      text = textView.string
+      textView.enclosingScrollView?.invalidateIntrinsicContentSize()
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+      switch selector {
+      case #selector(NSResponder.insertNewline(_:)):
+        // Return finishes an input method's composition first.
+        guard textView.hasMarkedText() == false else { return false }
+        if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+          textView.insertNewlineIgnoringFieldEditor(nil)
+        } else {
+          onSubmit()
+        }
+        return true
+      case #selector(NSResponder.cancelOperation(_:)):
+        // Unhandled, a text view's Escape offers word completions; it goes up the chain instead, to
+        // a host's `onExitCommand`, without a beep when nothing there takes it either.
+        if onCancel() == false {
+          _ = textView.nextResponder?.tryToPerform(selector, with: nil)
+        }
+        return true
+      default:
+        return false
+      }
+    }
+  }
+
+  final class ComposerTextView: NSTextView {
+    var onPasteImages: (([NSImage]) -> Void)?
+    var onEditingChanged: ((Bool) -> Void)?
+    private var tookInitialFocus = false
+
+    override func becomeFirstResponder() -> Bool {
+      let became = super.becomeFirstResponder()
+      if became { onEditingChanged?(true) }
+      return became
+    }
+
+    override func resignFirstResponder() -> Bool {
+      let resigned = super.resignFirstResponder()
+      if resigned { onEditingChanged?(false) }
+      return resigned
+    }
+
+    /// Opening with nothing else focused, the window types into the composer.
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      guard tookInitialFocus == false, let window else { return }
+      tookInitialFocus = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self, isEditable, window.firstResponder === window else { return }
+        window.makeFirstResponder(self)
+      }
+    }
+
+    /// The height the text takes laid out `width` wide, its last empty line included.
+    func contentHeight(forWidth width: CGFloat) -> CGFloat {
+      if abs(frame.width - width) > 0.5 {
+        setFrameSize(NSSize(width: width, height: frame.height))
+      }
+      guard let textLayoutManager else { return 0 }
+      textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
+      return ceil(textLayoutManager.usageBoundsForTextContainer.height)
+    }
+
+    // MARK: Images
+
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+      guard onPasteImages != nil else { return super.readablePasteboardTypes }
+      return super.readablePasteboardTypes + Self.imageTypes
+    }
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+      guard onPasteImages != nil else { return super.acceptableDragTypes }
+      return super.acceptableDragTypes + Self.imageTypes
+    }
+
+    override func paste(_ sender: Any?) {
+      if let onPasteImages, let images = Self.images(on: .general) {
+        onPasteImages(images)
+        return
+      }
+      super.paste(sender)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+      guard onPasteImages != nil, Self.images(on: sender.draggingPasteboard) != nil else {
+        return super.draggingEntered(sender)
+      }
+      return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+      guard onPasteImages != nil, Self.images(on: sender.draggingPasteboard) != nil else {
+        return super.draggingUpdated(sender)
+      }
+      return .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+      guard let onPasteImages, let images = Self.images(on: sender.draggingPasteboard) else {
+        return super.performDragOperation(sender)
+      }
+      onPasteImages(images)
+      return true
+    }
+
+    private static let imageTypes: [NSPasteboard.PasteboardType] = [.tiff, .png, .fileURL]
+
+    /// Image files, or image data with no text beside it: words copied with a picture of themselves
+    /// (a spreadsheet's cells, a page's selection) still paste as words.
+    private static func images(on pasteboard: NSPasteboard) -> [NSImage]? {
+      let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [
+        .urlReadingFileURLsOnly: true,
+        .urlReadingContentsConformToTypes: [UTType.image.identifier],
+      ]) as? [URL] ?? []
+      if urls.isEmpty == false {
+        let images = urls.compactMap { NSImage(contentsOf: $0) }
+        return images.isEmpty ? nil : images
+      }
+      guard pasteboard.availableType(from: [.string]) == nil,
+            let images = pasteboard.readObjects(forClasses: [NSImage.self]) as? [NSImage],
+            images.isEmpty == false
+      else { return nil }
+      return images
+    }
+  }
+}
+#endif
