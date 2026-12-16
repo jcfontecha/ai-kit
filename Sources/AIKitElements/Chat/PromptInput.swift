@@ -353,13 +353,7 @@ public struct PromptInputField: View {
   @Environment(\.promptInputCiteRequest) private var citeRequest
   @Environment(\.openURL) private var openURL
 
-  private let controlSize = PromptInputLayout.circleSize
-  #if os(macOS)
-  private let controlIconSize: CGFloat = 13
-  #else
-  private let controlIconSize: CGFloat = 16
-  #endif
-  private var controlIconPadding: CGFloat { (controlSize - controlIconSize) / 2 }
+  private var controlIconPadding: CGFloat { (PromptInputLayout.circleSize - PromptInputLayout.circleGlyphSize) / 2 }
   private let focusDelay: Duration = .milliseconds(350)
   /// Past this many lines the full-screen toggle appears.
   private let fullScreenToggleLineThreshold: CGFloat = 3
@@ -745,9 +739,7 @@ public struct PromptInputField: View {
       contentHeight: $iOSTextContentHeight,
       maxVisibleLines: 8,
       fillsHeight: isFullScreen,
-      textSource: activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id)" }
-        ?? citing.map { "cite:\($0.id)" }
-        ?? "draft:\(dictationInsertions)",
+      textSource: fieldTextSource,
       focusRequestToken: resolvedFocusRequestToken,
       acceptsTouches: isExpanded || surfaceFocusRequest == nil,
       onPasteImages: onPasteImages,
@@ -770,9 +762,7 @@ public struct PromptInputField: View {
     PromptInputMacTextView(
       text: fieldText,
       maxVisibleLines: 10,
-      textSource: activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id)" }
-        ?? citing.map { "cite:\($0.id)" }
-        ?? "draft:\(dictationInsertions)",
+      textSource: fieldTextSource,
       focusRequestToken: resolvedFocusRequestToken,
       onPasteImages: onPasteImages,
       onEditingChanged: { isFocused = $0 },
@@ -784,28 +774,26 @@ public struct PromptInputField: View {
     #endif
   }
 
+  /// Which text the field is bound to: a question's answer, a comment on a quote, or the draft. A new
+  /// value replaces the field's text even mid-edit.
+  private var fieldTextSource: String {
+    activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id)" }
+      ?? citing.map { "cite:\($0.id)" }
+      ?? "draft:\(dictationInsertions)"
+  }
+
   #if os(macOS)
-  /// Return does what the trailing button would: send, update the message being edited, move on to
-  /// the next question, or attach the quote. Nothing while a reply streams or dictation runs.
+  /// Return presses the trailing button: send, update the message being edited, move on to the next
+  /// question, or attach the quote. Nothing while a reply streams or dictation runs.
   private func submitFromKeyboard() {
     guard isDictating == false else { return }
-    if questionRequest != nil {
-      advanceQuestion()
-      return
-    }
-    if citing != nil {
-      finishCiting()
-      return
-    }
     switch trailingKind {
     case .stop:
       break
     case .commit:
-      guard sendEnabled else { return }
-      editing?.onCommit(takeText())
+      if sendEnabled { commitEdit() }
     case .send:
-      guard sendEnabled else { return }
-      onSend(takeText())
+      if sendButtonIsEnabled { pressSend() }
     }
   }
 
@@ -972,11 +960,11 @@ public struct PromptInputField: View {
           PromptInputDictationSpinner()
         } else {
           Image(systemName: "arrow.up")
-            .frame(width: controlIconSize, height: controlIconSize)
+            .frame(width: PromptInputLayout.circleGlyphSize, height: PromptInputLayout.circleGlyphSize)
         }
       }
       .foregroundStyle(cancels ? AnyShapeStyle(.primary) : AnyShapeStyle(enabledControlForeground))
-      .frame(width: controlSize, height: controlSize)
+      .frame(width: PromptInputLayout.circleSize, height: PromptInputLayout.circleSize)
       .background {
         Circle().fill(cancels ? AnyShapeStyle(.quaternary) : AnyShapeStyle(enabledControlBackground))
       }
@@ -1013,7 +1001,7 @@ public struct PromptInputField: View {
         }
       }
       .foregroundStyle(.primary)
-      .frame(width: controlSize, height: controlSize)
+      .frame(width: PromptInputLayout.circleSize, height: PromptInputLayout.circleSize)
       .background(Circle().fill(.quaternary))
       .contentShape(.circle)
     }
@@ -1194,6 +1182,27 @@ public struct PromptInputField: View {
     return .send
   }
 
+  /// Send's action: the next question, the quote's comment attached, or the draft sent.
+  private func pressSend() {
+    if questionRequest != nil {
+      advanceQuestion()
+    } else if citing != nil {
+      finishCiting()
+    } else {
+      onSend(takeText())
+    }
+  }
+
+  /// Grayed out while there's nothing to send, or the question has no answer yet.
+  private var sendButtonIsEnabled: Bool {
+    if questionRequest != nil { questionCanAdvance } else if citing != nil { true } else { sendEnabled }
+  }
+
+  private func commitEdit() {
+    let message = takeText()
+    editing?.onCommit(message)
+  }
+
   private var enabledControlForeground: Color {
     if let themed = chatTheme.composer.sendButton?.foreground { return themed }
     #if os(iOS) || os(tvOS) || os(watchOS)
@@ -1231,10 +1240,7 @@ public struct PromptInputField: View {
       case .stop:
         controlButton(symbol: "stop.fill", accessibilityLabel: "Stop", action: onStop)
       case .commit:
-        controlButton(symbol: "checkmark", accessibilityLabel: "Update message", isEnabled: sendEnabled) {
-          let msg = takeText()
-          editing?.onCommit(msg)
-        }
+        controlButton(symbol: "checkmark", accessibilityLabel: "Update message", isEnabled: sendEnabled, action: commitEdit)
       case .send:
         if showsSendButton {
           sendButton
@@ -1252,17 +1258,8 @@ public struct PromptInputField: View {
   /// all of them, so the circle stretches into the pill instead of swapping for it.
   private var sendButton: some View {
     let label = questionPrimaryLabel ?? citing?.actionLabel
-    let isEnabled = if questionRequest != nil { questionCanAdvance } else if citing != nil { true } else { sendEnabled }
-    return Button {
-      if questionRequest != nil {
-        advanceQuestion()
-      } else if citing != nil {
-        finishCiting()
-      } else {
-        // Grayed out while there's nothing to send.
-        onSend(takeText())
-      }
-    } label: {
+    let isEnabled = sendButtonIsEnabled
+    return Button(action: pressSend) {
       ZStack {
         if let label {
           Text(label)
@@ -1273,11 +1270,11 @@ public struct PromptInputField: View {
             .transition(sendLabelTransition)
         } else {
           Image(systemName: "arrow.up")
-            .frame(width: controlIconSize, height: controlIconSize)
+            .frame(width: PromptInputLayout.circleGlyphSize, height: PromptInputLayout.circleGlyphSize)
             .transition(sendLabelTransition)
         }
       }
-      .frame(minWidth: controlSize, minHeight: controlSize)
+      .frame(minWidth: PromptInputLayout.circleSize, minHeight: PromptInputLayout.circleSize)
       .foregroundStyle(isEnabled ? AnyShapeStyle(enabledControlForeground) : AnyShapeStyle(.tertiary))
       .background {
         Capsule().fill(isEnabled ? AnyShapeStyle(enabledControlBackground) : AnyShapeStyle(.quaternary))
@@ -1321,7 +1318,7 @@ public struct PromptInputField: View {
       Image(systemName: "chevron.left")
         .font(.system(size: 14, weight: .semibold))
         .foregroundStyle(.primary)
-        .frame(width: controlSize, height: controlSize)
+        .frame(width: PromptInputLayout.circleSize, height: PromptInputLayout.circleSize)
         .background(Circle().fill(.quaternary))
         .contentShape(Circle())
     }
@@ -1338,7 +1335,7 @@ public struct PromptInputField: View {
   ) -> some View {
     Button(action: action) {
       Image(systemName: symbol)
-        .frame(width: controlIconSize, height: controlIconSize)
+        .frame(width: PromptInputLayout.circleGlyphSize, height: PromptInputLayout.circleGlyphSize)
         .padding(controlIconPadding)
         .foregroundStyle(isEnabled ? AnyShapeStyle(enabledControlForeground) : AnyShapeStyle(.tertiary))
         .background {
@@ -1667,6 +1664,8 @@ struct PromptInputLayout: Layout {
   static let controlSize: CGFloat = 30
   /// The circle drawn in a slot: send, stop, dictation's controls.
   static let circleSize: CGFloat = 26
+  /// The symbol inside a circle.
+  static let circleGlyphSize: CGFloat = 13
   /// `+` and the microphone.
   static let glyphSize: CGFloat = 15
   private static let waveformHeight: CGFloat = 18
@@ -1680,6 +1679,8 @@ struct PromptInputLayout: Layout {
   static let controlSize: CGFloat = 36
   /// The circle drawn in a slot: send, stop, dictation's controls.
   static let circleSize: CGFloat = 30
+  /// The symbol inside a circle.
+  static let circleGlyphSize: CGFloat = 16
   /// `+` and the microphone.
   static let glyphSize: CGFloat = 18
   private static let waveformHeight: CGFloat = 22
@@ -1692,6 +1693,8 @@ struct PromptInputLayout: Layout {
   static let toggleSize: CGFloat = 28
   /// Controls sit this far in from the surface edge.
   private static let controlInset: CGFloat = 6
+  /// Concentric with the controls in the corners.
+  static let surfaceCornerRadius: CGFloat = controlInset + controlSize / 2
   private static let headerSpacing: CGFloat = 10
   private static let rowSpacing: CGFloat = 4
   private static let bottomInset: CGFloat = 2
@@ -1867,12 +1870,7 @@ private struct StandardPromptInput: View {
   @Environment(\.promptInputQuestion) private var questionStore
   @Environment(\.promptInputDictationModel) private var dictationModel
 
-  #if os(macOS)
-  /// Concentric with the send circle, which sits 8pt in from the edge.
-  private let cornerRadius: CGFloat = 21
-  #else
-  private let cornerRadius: CGFloat = 24
-  #endif
+  private let cornerRadius = PromptInputLayout.surfaceCornerRadius
   private let bottomInset: CGFloat = 4
 
   /// The resting pill sits this much further in from each side; it widens when it opens.

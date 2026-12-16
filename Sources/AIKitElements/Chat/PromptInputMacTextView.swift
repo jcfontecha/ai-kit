@@ -32,20 +32,14 @@ struct PromptInputMacTextView: NSViewRepresentable {
   func makeNSView(context: Context) -> NSScrollView {
     let textView = ComposerTextView(usingTextLayoutManager: true)
     textView.isRichText = false
-    textView.importsGraphics = false
     textView.allowsUndo = true
     textView.drawsBackground = false
     textView.focusRingType = .none
     textView.font = Self.font
     textView.textColor = .labelColor
     textView.typingAttributes = [.font: Self.font, .foregroundColor: NSColor.labelColor]
-    textView.textContainerInset = .zero
     textView.textContainer?.lineFragmentPadding = 0
-    textView.textContainer?.widthTracksTextView = true
-    textView.isVerticallyResizable = true
-    textView.isHorizontallyResizable = false
     textView.autoresizingMask = [.width]
-    textView.minSize = .zero
     textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
     textView.string = text
     textView.delegate = context.coordinator
@@ -53,10 +47,8 @@ struct PromptInputMacTextView: NSViewRepresentable {
     let scrollView = NSScrollView()
     scrollView.drawsBackground = false
     scrollView.contentView.drawsBackground = false
-    scrollView.borderType = .noBorder
     scrollView.focusRingType = .none
     scrollView.hasVerticalScroller = true
-    scrollView.hasHorizontalScroller = false
     scrollView.autohidesScrollers = true
     scrollView.documentView = textView
 
@@ -227,17 +219,11 @@ struct PromptInputMacTextView: NSViewRepresentable {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-      guard onPasteImages != nil, Self.images(on: sender.draggingPasteboard) != nil else {
-        return super.draggingEntered(sender)
-      }
-      return .copy
+      acceptsImages(from: sender) ? .copy : super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-      guard onPasteImages != nil, Self.images(on: sender.draggingPasteboard) != nil else {
-        return super.draggingUpdated(sender)
-      }
-      return .copy
+      acceptsImages(from: sender) ? .copy : super.draggingUpdated(sender)
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
@@ -249,14 +235,23 @@ struct PromptInputMacTextView: NSViewRepresentable {
     }
 
     private static let imageTypes: [NSPasteboard.PasteboardType] = [.tiff, .png, .fileURL]
+    private static let imageFileOptions: [NSPasteboard.ReadingOptionKey: Any] = [
+      .urlReadingFileURLsOnly: true,
+      .urlReadingContentsConformToTypes: [UTType.image.identifier],
+    ]
+
+    /// Whether a drag carries images, without decoding them on every move over the field.
+    private func acceptsImages(from sender: NSDraggingInfo) -> Bool {
+      guard onPasteImages != nil else { return false }
+      let pasteboard = sender.draggingPasteboard
+      return pasteboard.canReadObject(forClasses: [NSURL.self], options: Self.imageFileOptions)
+        || (pasteboard.availableType(from: [.string]) == nil && pasteboard.canReadObject(forClasses: [NSImage.self]))
+    }
 
     /// Image files, or image data with no text beside it: words copied with a picture of themselves
     /// (a spreadsheet's cells, a page's selection) still paste as words.
     private static func images(on pasteboard: NSPasteboard) -> [NSImage]? {
-      let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [
-        .urlReadingFileURLsOnly: true,
-        .urlReadingContentsConformToTypes: [UTType.image.identifier],
-      ]) as? [URL] ?? []
+      let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: imageFileOptions) as? [URL] ?? []
       if urls.isEmpty == false {
         let images = urls.compactMap { NSImage(contentsOf: $0) }
         return images.isEmpty ? nil : images
