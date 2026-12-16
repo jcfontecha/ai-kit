@@ -66,7 +66,8 @@ extension EnvironmentValues {
 public extension View {
   /// Shows the selected model and reasoning level in the composer. Tapping it blurs a band of the
   /// screen and lifts the model into a title, with a stepped slider for its reasoning level below;
-  /// the title opens a list of the other models.
+  /// the title opens a list of the other models. On macOS it opens a menu: the models, then the
+  /// selected model's reasoning levels.
   func promptInputModelPicker(
     _ models: [PromptInputModel],
     selection: Binding<PromptInputModelSelection>
@@ -97,8 +98,8 @@ struct PromptInputModelLabel: View {
   let controlForeground: Color
   let controlBackground: Color
 
-  @State private var isPresented: Bool = false
   #if os(iOS)
+  @State private var isPresented: Bool = false
   /// Handed on to the picker, which is drawn outside this view's hierarchy.
   @Environment(\.self) private var environment
   @State private var presenter = PromptInputOverlayPresenter()
@@ -106,6 +107,33 @@ struct PromptInputModelLabel: View {
   #endif
 
   var body: some View {
+    #if os(macOS)
+    Menu {
+      PromptInputModelMenu(configuration: configuration)
+    } label: {
+      HStack(spacing: 4) {
+        PromptInputModelTitle(
+          model: configuration.selectedModel,
+          level: configuration.selection.wrappedValue.reasoningLevel
+        )
+        Image(systemName: "chevron.up.chevron.down")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(.secondary)
+      }
+      .font(PromptInputModelPickerMetrics.labelFont)
+      .padding(.horizontal, 10)
+      .frame(height: PromptInputLayout.controlSize)
+      .contentShape(.capsule)
+    }
+    .menuStyle(.button)
+    .buttonStyle(.plain)
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .promptInputHoverHighlight(in: Capsule())
+    .frame(maxHeight: .infinity)
+    .accessibilityLabel("Model")
+    .accessibilityValue(configuration.accessibilityValue)
+    #else
     Button(action: present) {
       PromptInputModelTitle(
         model: configuration.selectedModel,
@@ -117,26 +145,15 @@ struct PromptInputModelLabel: View {
       .contentShape(.rect)
     }
     .buttonStyle(.plain)
-    #if os(iOS)
     .opacity(isPresented ? 0 : 1)
     .background(PromptInputOverlayAnchorView(anchor: anchor))
-    #endif
     .accessibilityLabel("Model")
     .accessibilityValue(configuration.accessibilityValue)
-    #if os(macOS)
-    .popover(isPresented: $isPresented, arrowEdge: .top) {
-      PromptInputModelPickerPanel(
-        configuration: configuration,
-        controlForeground: controlForeground,
-        controlBackground: controlBackground
-      )
-      .padding(20)
-    }
     #endif
   }
 
+  #if os(iOS)
   private func present() {
-    #if os(iOS)
     guard let source = anchor.view else { return }
     // The overlay's copy of the label is what rises out of this spot.
     isPresented = presenter.present(
@@ -162,10 +179,8 @@ struct PromptInputModelLabel: View {
       .environment(\.colorScheme, context.colorScheme)
       .environment(\.self, environment)
     }
-    #else
-    isPresented = true
-    #endif
   }
+  #endif
 }
 
 private extension PromptInputModelPickerConfiguration {
@@ -215,6 +230,7 @@ private extension PromptInputModelSelection {
 
 // MARK: - Picker content
 
+#if os(iOS)
 /// A capsule track with one stop per level; the fill runs from the start to the thumb.
 private struct PromptInputReasoningSlider: View {
   let levels: [String]
@@ -355,9 +371,14 @@ private struct PromptInputModelList: View {
     .scrollIndicators(.hidden)
   }
 }
+#endif
 
 enum PromptInputModelPickerMetrics {
+  #if os(macOS)
+  static let labelFont: Font = .callout
+  #else
   static let labelFont: Font = .footnote
+  #endif
   static let titleFont: Font = .title3
   static let sliderHeight: CGFloat = 48
   static let sliderInset: CGFloat = 7
@@ -379,48 +400,42 @@ enum PromptInputModelPickerMetrics {
   static let dismissDuration: TimeInterval = 0.35
 }
 
-// MARK: - macOS panel
+// MARK: - macOS menu
 
 #if os(macOS)
-private struct PromptInputModelPickerPanel: View {
+/// The models, the selected one checked, then the selected model's reasoning levels.
+private struct PromptInputModelMenu: View {
   let configuration: PromptInputModelPickerConfiguration
-  let controlForeground: Color
-  let controlBackground: Color
 
-  @State private var selection: PromptInputModelSelection
+  private var selection: Binding<PromptInputModelSelection> { configuration.selection }
 
-  init(configuration: PromptInputModelPickerConfiguration, controlForeground: Color, controlBackground: Color) {
-    self.configuration = configuration
-    self.controlForeground = controlForeground
-    self.controlBackground = controlBackground
-    self._selection = State(initialValue: configuration.selection.wrappedValue)
+  /// Switching models keeps the reasoning level at the same place on the new model's scale.
+  private var modelID: Binding<String> {
+    Binding(
+      get: { selection.wrappedValue.modelID },
+      set: { id in
+        guard let model = configuration.models.first(where: { $0.id == id }) else { return }
+        selection.wrappedValue = selection.wrappedValue.switching(to: model)
+      }
+    )
   }
 
   var body: some View {
-    let levels = configuration.models.first { $0.id == selection.modelID }?.reasoningLevels ?? []
-    VStack(spacing: 14) {
-      Picker("Model", selection: $selection.modelID) {
-        ForEach(configuration.models) { model in
-          Text(model.name).tag(model.id)
+    Picker("Model", selection: modelID) {
+      ForEach(configuration.models) { model in
+        Text(model.name).tag(model.id)
+      }
+    }
+    .pickerStyle(.inline)
+    .labelsHidden()
+
+    if let levels = configuration.selectedModel?.reasoningLevels, levels.count > 1 {
+      Picker("Reasoning", selection: selection.reasoningLevel) {
+        ForEach(levels, id: \.self) { level in
+          Text(level).tag(Optional(level))
         }
       }
-      .labelsHidden()
-      if levels.count > 1 {
-        PromptInputReasoningSlider(
-          levels: levels,
-          level: $selection.reasoningLevel,
-          fill: controlBackground,
-          thumb: controlForeground
-        )
-      }
-    }
-    .frame(width: 280)
-    .onChange(of: selection.modelID) { _, newValue in
-      guard let model = configuration.models.first(where: { $0.id == newValue }) else { return }
-      selection = selection.switching(to: model)
-    }
-    .onChange(of: selection) { _, newValue in
-      configuration.selection.wrappedValue = newValue
+      .pickerStyle(.inline)
     }
   }
 }

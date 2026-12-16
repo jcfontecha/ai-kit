@@ -162,7 +162,7 @@ struct PromptInputAddButton: View {
 
   var body: some View {
     let icon = Image(systemName: "plus")
-      .font(.system(size: 18, weight: .regular))
+      .font(.system(size: PromptInputLayout.glyphSize, weight: .regular))
       .foregroundStyle(.primary)
       .frame(width: PromptInputLayout.controlSize, height: PromptInputLayout.controlSize)
       .contentShape(.circle)
@@ -183,6 +183,7 @@ struct PromptInputAddButton: View {
       .buttonStyle(.plain)
       .menuIndicator(.hidden)
       .menuOrder(.fixed)
+      .promptInputHoverHighlight()
       .accessibilityLabel("Add")
       #endif
     } else {
