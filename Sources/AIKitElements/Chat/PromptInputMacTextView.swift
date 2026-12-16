@@ -227,7 +227,7 @@ struct PromptInputMacTextView: NSViewRepresentable {
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-      guard let onPasteImages, let images = Self.images(on: sender.draggingPasteboard) else {
+      guard acceptsImages(from: sender), let onPasteImages, let images = Self.images(on: sender.draggingPasteboard) else {
         return super.performDragOperation(sender)
       }
       onPasteImages(images)
@@ -240,9 +240,10 @@ struct PromptInputMacTextView: NSViewRepresentable {
       .urlReadingContentsConformToTypes: [UTType.image.identifier],
     ]
 
-    /// Whether a drag carries images, without decoding them on every move over the field.
+    /// Whether a drag carries images the field takes, without decoding them on every move over it. A disabled
+    /// field takes none, as it takes no paste.
     private func acceptsImages(from sender: NSDraggingInfo) -> Bool {
-      guard onPasteImages != nil else { return false }
+      guard isEditable, onPasteImages != nil else { return false }
       let pasteboard = sender.draggingPasteboard
       return pasteboard.canReadObject(forClasses: [NSURL.self], options: Self.imageFileOptions)
         || (pasteboard.availableType(from: [.string]) == nil && pasteboard.canReadObject(forClasses: [NSImage.self]))
