@@ -1,0 +1,103 @@
+---
+title: Claude Code (macOS)
+description: Run an in-app chat on the user's own installed, signed-in Claude Code.
+---
+
+# Claude Code
+
+`AIKitClaudeCode` runs a `ChatStore` chat on the Claude Code the user installed and signed in to on their Mac. Each chat is one long-lived `claude` process in a folder you choose. Claude Code does the work with its own tools, skills and settings; the app shows the conversation and answers Claude Code's permission prompts and questions in its own UI.
+
+It is macOS only.
+
+## Ground rules
+
+These follow from Anthropic's terms for Claude Code, and the product is built around them:
+
+- The app runs the user's own `claude` command, unmodified, as Anthropic publishes it. It doesn't bundle or download Claude Code, and it doesn't use the Claude Agent SDK.
+- The app never handles Claude Code's credentials. Nothing in `AIKitClaudeCode` reads, stores, copies or sends a token, a keychain item or `~/.claude/.credentials.json`. Sign-in state comes from `claude auth status`, and signing in runs `claude auth login --claudeai`, which opens Anthropic's page in the browser itself, so the app never sees a code.
+- Whatever account Claude Code reports is the one it uses and bills. `AIKitClaudeCode` passes the environment through and blocks none of Claude Code's own sign-in methods.
+
+## Find Claude Code and check sign-in
+
+```swift
+import AIKitClaudeCode
+
+let claude = try await ClaudeCode.locate()
+let status = try await claude.status()
+
+if status.isSignedIn == false {
+  try await claude.signIn()   // opens Anthropic's sign-in page; returns once signed in
+}
+```
+
+`locate()` asks the user's login shell (`$SHELL -l -i -c 'command -v claude'`) and keeps that shell's `PATH` for the process, so commands Claude Code runs resolve the way they do in the user's terminal. Pass `executableURL:` to use a specific `claude` instead.
+
+`Status` says whether Claude Code is signed in and how: `method` is `claude.ai` for a Claude plan (with `plan`, such as `pro` or `max`) or `api_key` (with `apiKeySource`).
+
+## Chat
+
+```swift
+import AIKit
+import AIKitClaudeCode
+
+let transport = ClaudeCodeTransport(
+  claude,
+  directory: projectFolder,
+  appendSystemPrompt: "You are working inside MyApp."
+)
+let chat = ChatStore(transport: transport, sendAutomaticallyWhen: nil)
+
+chat.sendMessage("What's in this folder?")
+```
+
+Pass `sendAutomaticallyWhen: nil`. Claude Code waits for the user's answers in the middle of a turn, and the transport hands them over while the turn is still streaming, so no answer should start a new request.
+
+Claude Code keeps the conversation itself: each request sends only the newest user message, with its text and any attached images or PDFs. Regenerating or editing an earlier message isn't supported and fails with `ClaudeCodeError.unsupported`.
+
+Every tool part is Claude Code's own tool, marked provider-executed and dynamic. AIKit never runs it.
+
+The transport also takes `model`, `allowedTools`, `disallowedTools` and `additionalDirectories`, which become Claude Code's `--model`, `--allowedTools`, `--disallowedTools` and `--add-dir`, and `environment`, variables set for the process on top of the ones `locate()` found.
+
+## Permission prompts
+
+When Claude Code asks before using a tool, the tool part's state becomes `.approvalRequested`. Answer it the usual way:
+
+```swift
+chat.addToolApprovalResponse(approvalID: approvalID, approved: true)
+// or
+chat.addToolApprovalResponse(approvalID: approvalID, approved: false, reason: "Not in this folder.")
+```
+
+A denied call ends as `.outputDenied`, and Claude Code is told the reason.
+
+## Questions
+
+When Claude Code asks the user something (its `AskUserQuestion` tool), the questions are the tool part's input, with the part in `.inputAvailable`. Answer with the user's choices, keyed by question:
+
+```swift
+chat.addToolOutput(to: tool, output: .object([
+  "answers": .object(["Which colour do you prefer?": .string("Blue")]),
+]))
+```
+
+The keys of that object are added to the tool's input and sent back to Claude Code. Use `addToolOutputError(to:errorText:)` to decline.
+
+## Stop, close and resume
+
+- `chat.stop()` interrupts Claude Code's turn.
+- `transport.close()` ends the `claude` process. Releasing the transport does too.
+- Save `await transport.sessionID`. To continue the chat later, load its messages from Claude Code's own session file and resume:
+
+```swift
+let history = try await claude.messages(sessionID: savedID)
+let transport = ClaudeCodeTransport(claude, directory: projectFolder, resuming: savedID)
+let chat = ChatStore(
+  transport: transport,
+  configuration: .init(initialMessages: history),
+  sendAutomaticallyWhen: nil
+)
+```
+
+## Failures
+
+Errors are `ClaudeCodeError`, surfaced as they happen, with no retries: `.notInstalled` when there's no `claude`, `.signedOut` when Claude Code is signed out (checked before the first message, and when a turn fails to authenticate), `.processExited` when the chat's process ends (with what it wrote to stderr), and `.closed` after `close()`. A dead process isn't restarted: create a new transport with `resuming:`.
