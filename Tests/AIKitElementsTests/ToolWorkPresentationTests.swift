@@ -435,4 +435,144 @@ final class ToolWorkPresentationTests: XCTestCase {
     XCTAssertEqual(grouping.alwaysVisibleDataTypes, ["data-a", "data-b"])
     XCTAssertTrue(grouping.foldsCompletedTurn)
   }
+
+  // MARK: Claude Code's tools
+
+  private func claudeTool(
+    _ name: String,
+    _ input: JSONValue?,
+    state: ChatToolPart.State = .outputAvailable(preliminary: false),
+    title: String? = nil
+  ) -> ChatToolPart {
+    ChatToolPart(toolCallID: "cc-\(name)", toolName: name, title: title, input: input, state: state)
+  }
+
+  func testSkillCallReadsInWordsLiveAndFinished() {
+    let input: JSONValue = .object(["skill": .string("slate")])
+    let live = ToolWorkPresentation.summarize(tool: claudeTool("Skill", input, state: .inputAvailable))
+    XCTAssertEqual(live.action, "Using the slate skill")
+    XCTAssertNil(live.detail)
+    let done = ToolWorkPresentation.summarize(tool: claudeTool("Skill", input))
+    XCTAssertEqual(done.action, "Used the slate skill")
+    let failed = ToolWorkPresentation.summarize(tool: claudeTool("Skill", input, state: .outputError(errorText: "x")))
+    XCTAssertEqual(failed.action, "Skill failed")
+    XCTAssertEqual(ToolWorkPresentation.summarize(tool: claudeTool("Skill", nil)).action, "Used a skill")
+  }
+
+  func testAskUserQuestionShowsTheQuestionAsDetail() {
+    let input: JSONValue = .object(["questions": .array([
+      .object([
+        "question": .string("Which format should the export use?"),
+        "header": .string("Format"),
+        "options": .array([.object(["label": .string("H.264")])]),
+        "multiSelect": .bool(false),
+      ]),
+    ])])
+    let live = ToolWorkPresentation.summarize(tool: claudeTool("AskUserQuestion", input, state: .inputAvailable))
+    XCTAssertEqual(live.action, "Asking")
+    XCTAssertEqual(live.detail, "Which format should the export use?")
+    XCTAssertFalse(live.usesMonospaceDetail)
+    XCTAssertEqual(ToolWorkPresentation.summarize(tool: claudeTool("AskUserQuestion", input)).action, "Asked")
+  }
+
+  func testOtherClaudeCodeToolsStopShowingRawNames() {
+    let todo = claudeTool("TodoWrite", .object(["todos": .array([
+      .object(["content": .string("Write tests"), "status": .string("completed")]),
+      .object(["content": .string("Run the build"), "activeForm": .string("Running the build"), "status": .string("in_progress")]),
+    ])]), state: .inputAvailable)
+    let todoSummary = ToolWorkPresentation.summarize(tool: todo)
+    XCTAssertEqual(todoSummary.action, "Updating todos")
+    XCTAssertEqual(todoSummary.detail, "Running the build")
+
+    let fetch = ToolWorkPresentation.summarize(tool: claudeTool("WebFetch", .object(["url": .string("https://docs.swift.org/swift-book/"), "prompt": .string("x")])))
+    XCTAssertEqual(fetch.category, .web)
+    XCTAssertEqual(fetch.action, "Fetched")
+    XCTAssertEqual(fetch.detail, "docs.swift.org")
+
+    let search = ToolWorkPresentation.summarize(tool: claudeTool("WebSearch", .object(["query": .string("swiftui toolbar")]), state: .inputAvailable))
+    XCTAssertEqual(search.category, .search)
+    XCTAssertEqual(search.action, "Searching the web")
+    XCTAssertEqual(search.detail, "“swiftui toolbar”")
+
+    let task = ToolWorkPresentation.summarize(tool: claudeTool("Task", .object(["description": .string("Find the callers"), "prompt": .string("…"), "subagent_type": .string("Explore")])))
+    XCTAssertEqual(task.action, "Delegated")
+    XCTAssertEqual(task.detail, "Find the callers")
+
+    let notebook = ToolWorkPresentation.summarize(tool: claudeTool("NotebookEdit", .object(["notebook_path": .string("/repo/analysis/plots.ipynb"), "new_source": .string("x")]), state: .inputAvailable))
+    XCTAssertEqual(notebook.action, "Editing")
+    XCTAssertEqual(notebook.detail, "analysis/plots.ipynb")
+
+    XCTAssertEqual(ToolWorkPresentation.classify(toolName: "MultiEdit"), .edit)
+  }
+
+  func testUnknownToolKeepsItsFallbackWording() {
+    let tool = claudeTool("fetch_weather", .object(["city": .string("Lisbon")]), state: .inputAvailable)
+    let summary = ToolWorkPresentation.summarize(tool: tool)
+    XCTAssertEqual(summary.action, "Fetch weather…")
+    XCTAssertEqual(summary.detail, "Lisbon")
+  }
+
+  func testApprovalCardNamesTheActionTheRowShows() {
+    let command = "cd \"/private/tmp/render\" && swift build"
+    let bash = claudeTool(
+      "Bash",
+      .object(["command": .string(command), "description": .string("Build")]),
+      state: .approvalRequested(approvalID: "a1")
+    )
+    let row = ToolWorkPresentation.summarize(tool: bash)
+    XCTAssertEqual(row.action, "Approve")
+    XCTAssertEqual(row.detail, command)
+    XCTAssertEqual(ToolWorkPresentation.approvalMessage(for: bash), "Approve running “\(command)”?")
+
+    let edit = claudeTool(
+      "Edit",
+      .object(["file_path": .string("/repo/Sources/App/Timeline.swift"), "old_string": .string("a"), "new_string": .string("b")]),
+      state: .approvalRequested(approvalID: "a2")
+    )
+    XCTAssertEqual(ToolWorkPresentation.summarize(tool: edit).detail, "App/Timeline.swift")
+    XCTAssertEqual(ToolWorkPresentation.approvalMessage(for: edit), "Approve editing “App/Timeline.swift”?")
+
+    let skill = claudeTool("Skill", .object(["skill": .string("slate")]), state: .approvalRequested(approvalID: "a3"))
+    XCTAssertEqual(ToolWorkPresentation.summarize(tool: skill).action, "Approve using the slate skill")
+    XCTAssertEqual(ToolWorkPresentation.approvalMessage(for: skill), "Approve using the slate skill?")
+
+    let question = claudeTool(
+      "AskUserQuestion",
+      .object(["questions": .array([.object(["question": .string("Ship it?")])])]),
+      state: .approvalRequested(approvalID: "a4")
+    )
+    XCTAssertEqual(ToolWorkPresentation.approvalMessage(for: question), "Approve asking “Ship it?”?")
+
+    let search = claudeTool("Grep", .object(["pattern": .string("TODO")]), state: .approvalRequested(approvalID: "a5"))
+    XCTAssertEqual(ToolWorkPresentation.approvalMessage(for: search), "Approve searching “TODO”?")
+  }
+
+  func testApprovalCardIgnoresTitleWhenTheInputSaysWhatWillRun() {
+    let bash = claudeTool(
+      "Bash",
+      .object(["command": .string("git push origin main")]),
+      state: .approvalRequested(approvalID: "a1"),
+      title: "Bash"
+    )
+    XCTAssertEqual(ToolWorkPresentation.approvalMessage(for: bash), "Approve running “git push origin main”?")
+  }
+
+  func testApprovalCardForAnUnknownToolKeepsTitleThenName() {
+    let titled = claudeTool("mystery_tool", nil, state: .approvalRequested(approvalID: "a1"), title: "Mystery step")
+    XCTAssertEqual(ToolWorkPresentation.approvalMessage(for: titled), "Approve running “Mystery step”?")
+    let bare = claudeTool("mystery_tool", .object(["x": .number(1)]), state: .approvalRequested(approvalID: "a2"))
+    XCTAssertEqual(ToolWorkPresentation.approvalMessage(for: bare), "Approve running “mystery_tool”?")
+    let noInput = claudeTool("Bash", nil, state: .approvalRequested(approvalID: "a3"))
+    XCTAssertEqual(ToolWorkPresentation.approvalMessage(for: noInput), "Approve running “Bash”?")
+  }
+
+  func testHostSummaryOrStatusStringsKeepTheCardOnTheToolName() {
+    let bash = claudeTool("Bash", .object(["command": .string("ls")]), state: .approvalRequested(approvalID: "a1"))
+    let custom = ToolStatusStrings(loading: "Working…", success: "Done", error: "Failed")
+    XCTAssertEqual(ToolWorkPresentation.approvalMessage(for: bash, statusStrings: custom), "Approve running “Bash”?")
+    XCTAssertEqual(
+      ToolWorkPresentation.approvalMessage(for: bash, provider: { _, _ in ToolWorkSummary(action: "Hosted") }),
+      "Approve running “Bash”?"
+    )
+  }
 }
