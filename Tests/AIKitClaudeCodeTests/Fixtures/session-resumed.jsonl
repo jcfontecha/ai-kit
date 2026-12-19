@@ -1,0 +1,50 @@
+{"type": "session-owner"}
+{"type": "api-request-route"}
+{"type": "queue-operation"}
+{"type": "queue-operation"}
+{"type": "user", "uuid": "3c523e86-8eeb-48f3-aed8-187d86647369", "parentUuid": null, "isSidechain": false, "sessionId": "3a06e109-f44e-4ffe-8f57-ee534cdef71f", "timestamp": "2026-12-19T04:55:53.101Z", "message": {"role": "user", "content": [{"type": "text", "text": "Reply with exactly: Hello from the fixture."}]}, "cwd": "/tmp/claude-code-fixture"}
+{"type": "attachment", "uuid": "0adea361-deb1-4182-b9b4-e29d6f747142", "parentUuid": "3c523e86-8eeb-48f3-aed8-187d86647369", "isSidechain": false, "attachment": {"type": "environment"}}
+{"type": "attachment", "uuid": "cd3e4189-f178-42b3-9019-184cb908091a", "parentUuid": "0adea361-deb1-4182-b9b4-e29d6f747142", "isSidechain": false, "attachment": {"type": "model"}}
+{"type": "attachment", "uuid": "7ae31bc5-880a-4ecd-8dfe-515e38fd1a50", "parentUuid": "cd3e4189-f178-42b3-9019-184cb908091a", "isSidechain": false, "attachment": {"type": "deferred_tools_delta"}}
+{"type": "attachment", "uuid": "c9c60f79-3a6b-400e-87b3-6073f45cbe98", "parentUuid": "7ae31bc5-880a-4ecd-8dfe-515e38fd1a50", "isSidechain": false, "attachment": {"type": "agent_listing_delta"}}
+{"type": "attachment", "uuid": "a076c7c2-7b7d-4a96-bbe6-14fcb7f65db5", "parentUuid": "c9c60f79-3a6b-400e-87b3-6073f45cbe98", "isSidechain": false, "attachment": {"type": "skill_listing"}}
+{"type": "attachment", "uuid": "14bb0181-8f2e-499c-830d-3836457bdaab", "parentUuid": "a076c7c2-7b7d-4a96-bbe6-14fcb7f65db5", "isSidechain": false, "attachment": {"type": "total_tokens_reminder"}}
+{"type": "data-flow-records"}
+{"type": "atis-latch"}
+{"type": "attachment", "uuid": "cdbc9a0a-307c-4516-aee0-18532dfaa43e", "parentUuid": "14bb0181-8f2e-499c-830d-3836457bdaab", "isSidechain": false, "attachment": {"type": "instructions"}}
+{"type": "attachment", "uuid": "c5101dfa-fde8-44c4-89d3-93cdcda255a8", "parentUuid": "cdbc9a0a-307c-4516-aee0-18532dfaa43e", "isSidechain": false, "attachment": {"type": "session_context"}}
+{"type": "attachment", "uuid": "29aa50c7-07ba-48b3-9fa9-70d0594f6feb", "parentUuid": "c5101dfa-fde8-44c4-89d3-93cdcda255a8", "isSidechain": false, "attachment": {"type": "date"}}
+{"type": "attachment", "uuid": "06283e4f-5d26-4e40-88f1-257f59755621", "parentUuid": "29aa50c7-07ba-48b3-9fa9-70d0594f6feb", "isSidechain": false, "attachment": {"type": "credential_org"}}
+{"type": "attachment", "uuid": "68642580-ac09-41a9-a206-b234963e269f", "parentUuid": "06283e4f-5d26-4e40-88f1-257f59755621", "isSidechain": false, "attachment": {"type": "remote_session_change"}}
+{"type": "attachment", "uuid": "feea4dd1-4fd1-48fd-a7ba-cd9f2bd4ad44", "parentUuid": "68642580-ac09-41a9-a206-b234963e269f", "isSidechain": false, "attachment": {"type": "prompt_snapshot"}}
+{"type": "api-request-shape"}
+{"type": "api-request-blob"}
+{"type": "api-request-blob"}
+{"type": "api-request"}
+{"type": "last-prompt"}
+{"type": "session-owner"}
+{"type": "atis-latch"}
+{"type": "api-request-route"}
+{"type": "data-flow-records"}
+{"type": "assistant", "uuid": "32539b7a-8d6a-4c4d-a4d7-f8484bcb7585", "parentUuid": "feea4dd1-4fd1-48fd-a7ba-cd9f2bd4ad44", "isSidechain": false, "sessionId": "3a06e109-f44e-4ffe-8f57-ee534cdef71f", "timestamp": "2026-12-19T04:55:53.709Z", "message": {"model": "claude-haiku-5-5", "id": "msg_011CiAVM8LAVVc8z41RGcYw6", "type": "message", "role": "assistant", "content": [{"type": "text", "text": "Hello from the fixture."}]}, "cwd": "/tmp/claude-code-fixture"}
+{"type": "attachment", "uuid": "573977b8-bb23-42ea-80d3-718a5d7567c2", "parentUuid": "32539b7a-8d6a-4c4d-a4d7-f8484bcb7585", "isSidechain": false, "attachment": {"type": "prompt_snapshot"}}
+{"type": "last-prompt"}
+{"type": "session-owner"}
+{"type": "atis-latch"}
+{"type": "api-request-route"}
+{"type": "cost-state"}
+{"type": "queue-operation"}
+{"type": "queue-operation"}
+{"type": "api-request-route"}
+{"type": "user", "uuid": "f1387629-a152-4f20-a457-5ba9b27dbbc6", "parentUuid": "573977b8-bb23-42ea-80d3-718a5d7567c2", "isSidechain": false, "sessionId": "3a06e109-f44e-4ffe-8f57-ee534cdef71f", "timestamp": "2026-12-19T04:56:39.352Z", "message": {"role": "user", "content": [{"type": "text", "text": "What exact sentence did you reply with earlier? Quote it."}]}, "cwd": "/tmp/claude-code-fixture"}
+{"type": "attachment", "uuid": "4558c0f2-e2c6-4c43-a3a5-1bf8d6eb82ab", "parentUuid": "f1387629-a152-4f20-a457-5ba9b27dbbc6", "isSidechain": false, "attachment": {"type": "deferred_tools_delta"}}
+{"type": "attachment", "uuid": "d6bd16b2-2812-4f27-863a-6c4efa43b0bb", "parentUuid": "4558c0f2-e2c6-4c43-a3a5-1bf8d6eb82ab", "isSidechain": false, "attachment": {"type": "total_tokens_reminder"}}
+{"type": "api-request-blob"}
+{"type": "api-request"}
+{"type": "data-flow-records"}
+{"type": "assistant", "uuid": "6353779e-86c4-4580-bc54-05037561a1d1", "parentUuid": "d6bd16b2-2812-4f27-863a-6c4efa43b0bb", "isSidechain": false, "sessionId": "3a06e109-f44e-4ffe-8f57-ee534cdef71f", "timestamp": "2026-12-19T04:56:41.225Z", "message": {"model": "claude-haiku-5-5", "id": "msg_011CiAVQYgDSxh1KZXYdyyCG", "type": "message", "role": "assistant", "content": [{"type": "thinking", "thinking": "", "signature": "sig"}]}, "cwd": "/tmp/claude-code-fixture"}
+{"type": "assistant", "uuid": "e9df2093-e3a5-40e4-a2d2-61984ea1d4d3", "parentUuid": "6353779e-86c4-4580-bc54-05037561a1d1", "isSidechain": false, "sessionId": "3a06e109-f44e-4ffe-8f57-ee534cdef71f", "timestamp": "2026-12-19T04:56:41.293Z", "message": {"model": "claude-haiku-5-5", "id": "msg_011CiAVQYgDSxh1KZXYdyyCG", "type": "message", "role": "assistant", "content": [{"type": "text", "text": "My earlier reply was exactly:\n\n> Hello from the fixture."}]}, "cwd": "/tmp/claude-code-fixture"}
+{"type": "last-prompt"}
+{"type": "mode"}
+{"type": "api-request-route"}
+{"type": "cost-state"}
