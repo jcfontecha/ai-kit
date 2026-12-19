@@ -738,3 +738,78 @@ private func syncCoreAtEnd() -> ConversationScrollerCore {
   #expect(core.anchoredTargetOffset == nil)
   #expect(core.spacerHeight == 0)
 }
+
+// MARK: - Rows opened by hand
+
+@Test func rowResize_releasesFollowAndHoldsThroughItsOwnGrowth() {
+  var core = coreAtEnd()
+  core.rowResizeBegan()
+  #expect(core.mode == .freeScrolling)
+  #expect(core.isFollowing == false)
+
+  // The row's first frame of growth: content grows while the reader is still at the end.
+  _ = core.handleGeometryChange(geometry(offsetY: 400, contentHeight: 1040), totalDisplayCount: 10)
+  #expect(core.mode == .freeScrolling)
+  _ = core.handleScrollPhase(.idle)
+  #expect(core.mode == .freeScrolling)
+}
+
+@Test func rowResize_holdEndsWhenTheReaderScrolls() {
+  var core = coreAtEnd()
+  core.rowResizeBegan()
+  core.endMarkerContentMaxY = 1200
+  _ = core.handleGeometryChange(geometry(offsetY: 400, contentHeight: 1200), totalDisplayCount: 10)
+
+  // Scrolling back to the new end re-arms follow.
+  _ = core.handleGeometryChange(geometry(offsetY: 600, contentHeight: 1200), totalDisplayCount: 10)
+  #expect(core.mode == .followingBottom)
+}
+
+@Test func rowResize_holdEndsOnScrollToLatest() {
+  var core = coreAtEnd()
+  core.rowResizeBegan()
+  #expect(core.scrollToEndRequested() == .toEnd(animated: true))
+  core.endMarkerContentMaxY = 1000
+  _ = core.handleGeometryChange(geometry(offsetY: 400, contentHeight: 1000), totalDisplayCount: 10)
+  #expect(core.mode == .followingBottom)
+}
+
+@Test func rowResize_settledResumesFollowWhenTheEndIsStillInView() {
+  var core = coreAtEnd()
+  core.rowResizeBegan()
+  // The row fit: the end marker grew by less than the edge threshold below the viewport.
+  core.endMarkerContentMaxY = 1004
+  _ = core.handleGeometryChange(geometry(offsetY: 400, contentHeight: 1004), totalDisplayCount: 10)
+  core.rowResizeSettled()
+  #expect(core.mode == .followingBottom)
+}
+
+@Test func rowResize_settledResumesFollowInAShortConversation() {
+  var core = ConversationScrollerCore()
+  core.endMarkerContentMaxY = 300
+  core.geometry = geometry(offsetY: 0, contentHeight: 300)
+  core.mode = .followingBottom
+  core.rowResizeBegan()
+  // The row grew, and the whole transcript still fits in the 600pt viewport.
+  core.endMarkerContentMaxY = 420
+  _ = core.handleGeometryChange(geometry(offsetY: 0, contentHeight: 420), totalDisplayCount: 3)
+  core.rowResizeSettled()
+  #expect(core.mode == .followingBottom)
+}
+
+@Test func rowResize_settledKeepsAVisibleTailSpacer() {
+  var core = anchoredCore()
+  core.rowResizeBegan()
+  core.rowResizeSettled()
+  #expect(core.spacerHeight > 0)
+  #expect(core.mode == .freeScrolling)
+}
+
+@Test func rowResize_settledKeepsTheReaderWhenTheRowPushedTheEndAway() {
+  var core = coreAtEnd()
+  core.rowResizeBegan()
+  core.endMarkerContentMaxY = 1300
+  _ = core.handleGeometryChange(geometry(offsetY: 400, contentHeight: 1300), totalDisplayCount: 10)
+  core.rowResizeSettled()
+  #expect(core.mode == .freeScrolling)
+}

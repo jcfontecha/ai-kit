@@ -27,9 +27,7 @@ struct MarkdownTableView: View {
 
     VStack(alignment: .trailing, spacing: 2) {
       ScrollView(.horizontal, showsIndicators: false) {
-        configuration.label
-          .fixedSize(horizontal: false, vertical: true)
-          .frame(minWidth: containerWidth > 0 ? containerWidth : nil, alignment: .leading)
+        tableLabel
           .markdownTableBorderStyle(
             TableBorderStyle(.horizontalBorders, color: .aikitTableBorder, width: borderWidth)
           )
@@ -66,6 +64,22 @@ struct MarkdownTableView: View {
     .onDisappear {
       copyResetTask?.cancel()
     }
+  }
+
+  /// On iOS the table is stretched to the container's width. On macOS it keeps its own width and leading edge:
+  /// a pane wider than the table proposed that width to MarkdownUI's table, which spread the columns evenly,
+  /// wrapped their cells, and outgrew the height the scroll view had measured, cutting off the header row and
+  /// the last row.
+  @ViewBuilder
+  private var tableLabel: some View {
+    #if os(macOS)
+    configuration.label
+      .fixedSize()
+    #else
+    configuration.label
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(minWidth: containerWidth > 0 ? containerWidth : nil, alignment: .leading)
+    #endif
   }
 
   private var horizontalFadeMask: some View {

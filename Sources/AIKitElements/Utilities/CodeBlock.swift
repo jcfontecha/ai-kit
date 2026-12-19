@@ -21,6 +21,7 @@ public struct CodeBlock: View {
 
   @Environment(\.displayScale) private var displayScale
   @Environment(\.chatTheme) private var chatTheme
+  @Environment(\.conversationWillResizeRow) private var willResizeRow
 
   @State private var isWrapped: Bool
   @State private var didCopy: Bool = false
@@ -101,6 +102,7 @@ public struct CodeBlock: View {
       HStack(spacing: 2) {
         if showsWrapToggle {
           Button {
+            willResizeRow()
             isWrapped.toggle()
           } label: {
             Image(systemName: "text.word.spacing")

@@ -34,3 +34,25 @@ extension View {
   }
 }
 
+// Called just before a person opens or closes a row by hand: a tool row, a work group, a turn's fold, a
+// reasoning trace. On macOS the conversation stops following the bottom first, so the row grows or shrinks
+// below the header that was clicked instead of pushing that header up under the pointer. Elsewhere it
+// does nothing.
+struct ConversationWillResizeRowAction: Equatable, Sendable {
+  var scroller: ConversationScroller?
+
+  @MainActor func callAsFunction() { scroller?.rowResizeBegan() }
+
+  static func == (lhs: Self, rhs: Self) -> Bool { lhs.scroller === rhs.scroller }
+}
+
+private struct ConversationWillResizeRowKey: EnvironmentKey {
+  static let defaultValue = ConversationWillResizeRowAction()
+}
+
+extension EnvironmentValues {
+  var conversationWillResizeRow: ConversationWillResizeRowAction {
+    get { self[ConversationWillResizeRowKey.self] }
+    set { self[ConversationWillResizeRowKey.self] = newValue }
+  }
+}

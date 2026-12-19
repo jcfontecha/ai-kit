@@ -11,7 +11,8 @@ import SwiftUI
 struct ContentView: View {
     @AppStorage(AppSettings.attachmentsShowThroughGlassKey) private var attachmentsShowThroughGlass = false
     @State private var query: String = ""
-    @State private var selection: ComponentID?
+    /// Settable at launch to open on one demo: `-DemoSelection demo/side-pane`.
+    @State private var selection: ComponentID? = UserDefaults.standard.string(forKey: "DemoSelection")
 
     var body: some View {
         NavigationSplitView {
@@ -21,6 +22,15 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Coding Assistant")
                             Text("Compact work-log tool grouping, syntax-highlighted code blocks, and diagnostics tables")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    NavigationLink(value: "demo/side-pane") {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Side Pane")
+                            Text("A coding agent's chat in a narrow, dark pane beside a viewer")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -114,6 +124,9 @@ struct ContentView: View {
                     CodingAssistantDemoView()
                         .navigationTitle("Coding Assistant")
                     #endif
+                } else if selection == "demo/side-pane" {
+                    SidePaneChatDemoView()
+                        .navigationTitle("Side Pane")
                 } else if selection == "demo/chat" {
                     #if os(iOS)
                     SimpleChatDemoView()
