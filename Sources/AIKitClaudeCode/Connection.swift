@@ -87,7 +87,7 @@ final class ProcessConnection: Connection {
 
     let state = self.state
     let stderrLines = Self.lines(stderr.chunks)
-    Task.detached {
+    let stderrRead = Task.detached {
       for await line in stderrLines {
         state.withLock { state in
           state.stderr.append(line)
@@ -102,6 +102,9 @@ final class ProcessConnection: Connection {
       }
       var status: Int32 = -1
       for await code in ends { status = code }
+      // The exit's message is the last of stderr: wait for it to be read (both readers stop at
+      // most `drainAfterExit` after the exit).
+      await stderrRead.value
       let (terminated, message) = state.withLock { ($0.terminated, $0.stderr.joined(separator: "\n")) }
       if terminated {
         continuation.finish()
