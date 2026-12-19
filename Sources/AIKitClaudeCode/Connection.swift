@@ -7,7 +7,9 @@ protocol Connection: Sendable {
   /// stdout, line by line. It finishes when the process ends: with `ClaudeCodeError.processExited`,
   /// or without an error after `terminate()`.
   var lines: AsyncThrowingStream<String, Error> { get }
-  func write(_ line: Data) throws
+  /// Queues a line for stdin and returns at once. A line the process can no longer take is
+  /// dropped: its end arrives on `lines`.
+  func write(_ line: Data)
   func terminate()
 }
 
@@ -17,7 +19,13 @@ final class ProcessConnection: Connection {
   private let continuation: AsyncThrowingStream<String, Error>.Continuation
   private let process: Process
   private let stdin: FileHandle
+  private let stdout: PipeReader
+  private let stderr: PipeReader
+  private let writes = DispatchQueue(label: "AIKitClaudeCode.stdin")
   private let state = Shared()
+
+  /// How long the process has to end after SIGTERM before its process group gets SIGKILL.
+  static let killGrace: Duration = .seconds(3)
 
   /// Shared with the tasks that read the pipes.
   private final class Shared: Sendable {
@@ -59,9 +67,12 @@ final class ProcessConnection: Connection {
     self.process = process
     self.stdin = input.fileHandleForWriting
     try process.run()
+    // The reading ends are this side's own copies, closed when reading stops.
+    self.stdout = PipeReader(output.fileHandleForReading)
+    self.stderr = PipeReader(errors.fileHandleForReading)
 
     let state = self.state
-    let stderrLines = Self.lines(errors.fileHandleForReading)
+    let stderrLines = Self.lines(stderr.chunks)
     Task.detached {
       for await line in stderrLines {
         state.withLock { state in
@@ -70,7 +81,7 @@ final class ProcessConnection: Connection {
         }
       }
     }
-    let stdoutLines = Self.lines(output.fileHandleForReading)
+    let stdoutLines = Self.lines(stdout.chunks)
     Task.detached {
       for await line in stdoutLines {
         continuation.yield(line)
@@ -86,45 +97,33 @@ final class ProcessConnection: Connection {
     }
   }
 
-  /// A pipe's lines until it closes. (`FileHandle.bytes.lines` stops delivering on a pipe whose
-  /// writer stays open, so the reading goes through `readabilityHandler`.)
-  static func lines(_ handle: FileHandle) -> AsyncStream<String> {
-    let (chunks, chunk) = AsyncStream.makeStream(of: Data.self)
-    handle.readabilityHandler = { handle in
-      let data = handle.availableData
-      if data.isEmpty {
-        handle.readabilityHandler = nil
-        chunk.finish()
-      } else {
-        chunk.yield(data)
-      }
-    }
-    return AsyncStream { continuation in
+  /// Chunks as lines, split as they arrive.
+  static func lines(_ chunks: AsyncStream<Data>) -> AsyncStream<String> {
+    AsyncStream { continuation in
       let task = Task {
-        var buffer = Data()
-        for await data in chunks {
-          buffer.append(data)
-          while let newline = buffer.firstIndex(of: 0x0A) {
-            continuation.yield(String(decoding: buffer[buffer.startIndex..<newline], as: UTF8.self))
-            buffer.removeSubrange(buffer.startIndex...newline)
+        var pending = Data()
+        for await chunk in chunks {
+          var start = chunk.startIndex
+          while let newline = chunk[start...].firstIndex(of: 0x0A) {
+            pending.append(chunk[start..<newline])
+            continuation.yield(String(decoding: pending, as: UTF8.self))
+            pending.removeAll(keepingCapacity: true)
+            start = chunk.index(after: newline)
           }
+          pending.append(chunk[start...])
         }
-        if buffer.isEmpty == false { continuation.yield(String(decoding: buffer, as: UTF8.self)) }
+        if pending.isEmpty == false { continuation.yield(String(decoding: pending, as: UTF8.self)) }
         continuation.finish()
       }
       continuation.onTermination = { _ in task.cancel() }
     }
   }
 
-  func write(_ line: Data) throws {
-    do {
-      try stdin.write(contentsOf: line)
-    } catch {
-      let message = state.withLock { $0.stderr.joined(separator: "\n") }
-      throw ClaudeCodeError.processExited(
-        status: process.isRunning ? -1 : process.terminationStatus,
-        message: message.isEmpty ? error.localizedDescription : message
-      )
+  func write(_ line: Data) {
+    let stdin = self.stdin
+    writes.async {
+      // A failed write means the process is gone; its exit arrives on `lines`.
+      try? stdin.write(contentsOf: line)
     }
   }
 
@@ -134,14 +133,69 @@ final class ProcessConnection: Connection {
       return state.terminated == false
     }
     guard first else { return }
-    try? stdin.close()
-    if process.isRunning { process.terminate() }
-    // Something the process started may hold its stdout open; the chat is over now.
+    let stdin = self.stdin
+    writes.async { try? stdin.close() }
+    // The process leads its own process group (Foundation starts it so): signal the group, so
+    // what it started ends with it.
+    let group = process.processIdentifier
+    if process.isRunning {
+      kill(-group, SIGTERM)
+      let process = self.process
+      Task.detached {
+        try? await Task.sleep(for: Self.killGrace)
+        if process.isRunning { kill(-group, SIGKILL) }
+      }
+    }
+    // Something that left the group may still hold stdout open; the chat is over now.
+    stdout.stop()
+    stderr.stop()
     continuation.finish()
   }
 
   deinit {
     terminate()
+  }
+}
+
+/// Reads a pipe with a dispatch source until it closes or `stop()`, then closes it.
+/// (`FileHandle.bytes.lines` stops delivering on a pipe whose writer stays open, and closing a
+/// `FileHandle` under its `readabilityHandler` can raise.)
+final class PipeReader: Sendable {
+  let chunks: AsyncStream<Data>
+  private let source: any DispatchSourceRead
+
+  init(_ handle: FileHandle) {
+    let descriptor = dup(handle.fileDescriptor)
+    try? handle.close()
+    _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+    let (chunks, chunk) = AsyncStream.makeStream(of: Data.self)
+    self.chunks = chunks
+    let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: DispatchQueue(label: "AIKitClaudeCode.pipe"))
+    self.source = source
+    source.setEventHandler { [source] in
+      var buffer = [UInt8](repeating: 0, count: 65_536)
+      while true {
+        let count = read(descriptor, &buffer, buffer.count)
+        if count > 0 {
+          chunk.yield(Data(buffer[0..<count]))
+        } else if count < 0, errno == EINTR {
+          continue
+        } else {
+          // 0 is the end; EAGAIN means nothing more for now.
+          if count == 0 || errno != EAGAIN { source.cancel() }
+          return
+        }
+      }
+    }
+    source.setCancelHandler {
+      close(descriptor)
+      chunk.finish()
+    }
+    source.activate()
+  }
+
+  func stop() {
+    source.cancel()
   }
 }
 #endif

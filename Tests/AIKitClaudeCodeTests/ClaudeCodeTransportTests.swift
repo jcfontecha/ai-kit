@@ -1,5 +1,6 @@
 #if os(macOS)
 import XCTest
+import Synchronization
 import AIKit
 import AIKitProviders
 @testable import AIKitClaudeCode
@@ -7,7 +8,7 @@ import AIKitProviders
 final class ClaudeCodeTransportTests: XCTestCase {
   private func transport(_ fixtures: String...) throws -> (ClaudeCodeTransport, FakeConnection) {
     let connection = try FakeConnection(fixtures: fixtures)
-    let transport = ClaudeCodeTransport(sessionID: "11111111-2222-3333-4444-555555555555") { connection }
+    let transport = ClaudeCodeTransport(sessionID: "11111111-2222-3333-4444-555555555555") { _, _ in connection }
     return (transport, connection)
   }
 
@@ -217,21 +218,189 @@ final class ClaudeCodeTransportTests: XCTestCase {
   }
 
   func testProcessExitEndsTheTurnWithItsError() async throws {
-    let (transport, connection) = try transport("interrupt")
+    let connects = Connects([try FakeConnection(fixtures: ["interrupt"]), try FakeConnection(fixtures: ["text"])])
+    let transport = ClaudeCodeTransport(sessionID: "11111111-2222-3333-4444-555555555555", connect: connects.next)
     let stream = try await transport.sendMessages(options("Count slowly"))
-    connection.exit(status: 1, message: "boom")
+    connects.connections[0].exit(status: 1, message: "boom")
     do {
       for try await _ in stream {}
       XCTFail("no error")
     } catch {
       XCTAssertEqual(error as? ClaudeCodeError, .processExited(status: 1, message: "boom"))
     }
+
+    // The next message starts Claude Code again, continuing the session.
+    let next = try await read(transport.sendMessages(options("Reply with exactly: Hello from the fixture.")))
+    XCTAssertEqual(text(next), "Hello from the fixture.")
+    XCTAssertEqual(connects.calls.map(\.resuming), [false, true])
+    XCTAssertEqual(connects.calls.last?.sessionID, "f58d1eb7-0142-48f6-b7bf-145284ee7c6f")
+  }
+
+  func testASignedOutRestartFailsWithSignedOut() async throws {
+    let connects = Connects([try FakeConnection(fixtures: ["interrupt"])])
+    let transport = ClaudeCodeTransport(sessionID: "s", connect: connects.next)
+    let stream = try await transport.sendMessages(options("Count slowly"))
+    connects.connections[0].exit(status: 1, message: "auth")
+    do { for try await _ in stream {} } catch {}
     do {
       _ = try await transport.sendMessages(options())
-      XCTFail("a dead process took a message")
+      XCTFail("a signed-out restart took a message")
     } catch {
-      XCTAssertEqual(error as? ClaudeCodeError, .processExited(status: 1, message: "boom"))
+      XCTAssertEqual(error as? ClaudeCodeError, .signedOut)
     }
+  }
+
+  // MARK: - Stopping
+
+  /// Starts a turn and stops it the way ChatStore.stop() does, by cancelling the task that reads it.
+  private func stoppedTurn(_ transport: ClaudeCodeTransport) async throws {
+    let stream = try await transport.sendMessages(options("Count slowly"))
+    let reading = Task { for try await _ in stream {} }
+    reading.cancel()
+    _ = await reading.result
+  }
+
+  private func interrupts(_ connection: FakeConnection) -> [String] {
+    connection.written.filter { $0["request"]?["subtype"] == .string("interrupt") }.compactMap { $0["request_id"]?.string }
+  }
+
+  private func replies(_ connection: FakeConnection, to requestID: String) -> [JSONValue] {
+    connection.written.filter { $0["response"]?["request_id"] == .string(requestID) }.compactMap { $0["response"]?["response"] }
+  }
+
+  private func canUseTool(_ requestID: String, tool: String = "toolu_1") -> String {
+    #"{"type":"control_request","request_id":"\#(requestID)","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"\#(tool)","input":{"command":"ls"}}}"#
+  }
+
+  private let result = #"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s"}"#
+
+  func testAPromptAfterStopIsDeniedAndTheNextTurnRunsAfterTheResult() async throws {
+    let connection = try FakeConnection(fixtures: [])
+    let transport = ClaudeCodeTransport(sessionID: "s") { _, _ in connection }
+    try await stoppedTurn(transport)
+    try await waitUntil { self.interrupts(connection).count == 1 }
+
+    connection.print(canUseTool("late"))
+    try await waitUntil { self.replies(connection, to: "late").isEmpty == false }
+    let reply = replies(connection, to: "late")[0]
+    XCTAssertEqual(reply["behavior"], .string("deny"))
+    XCTAssertEqual(reply["interrupt"], .bool(true))
+
+    // Claude Code answers the interrupt, then starts another step anyway: it's asked again.
+    let first = interrupts(connection)[0]
+    connection.print(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(first)","response":{"still_queued":[]}}}"#)
+    connection.print(#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m2"}}}"#)
+    try await waitUntil { self.interrupts(connection).count == 2 }
+
+    let again = options("Again")
+    let next = Task { try await transport.sendMessages(again) }
+    try await Task.sleep(for: .milliseconds(50))
+    XCTAssertEqual(connection.written.filter { $0["type"] == .string("user") }.count, 1)
+    connection.print(result)
+    _ = try await next.value
+    XCTAssertEqual(connection.written.filter { $0["type"] == .string("user") }.count, 2)
+  }
+
+  func testStopDeniesThePromptsItLeavesUnanswered() async throws {
+    let connection = try FakeConnection(fixtures: [])
+    let transport = ClaudeCodeTransport(sessionID: "s") { _, _ in connection }
+    let stream = try await transport.sendMessages(options("Run ls"))
+    let (asked, ask) = AsyncStream.makeStream(of: Void.self)
+    let reading = Task {
+      for try await part in stream {
+        if case .toolApprovalRequest = part { ask.yield() }
+      }
+    }
+    connection.print(canUseTool("r-1"))
+    for await _ in asked { break }
+    reading.cancel()
+    _ = await reading.result
+    try await waitUntil { self.interrupts(connection).count == 1 }
+    let reply = try XCTUnwrap(replies(connection, to: "r-1").first)
+    XCTAssertEqual(reply["behavior"], .string("deny"))
+    XCTAssertEqual(reply["interrupt"], .bool(true))
+    // The late approval finds nothing left to answer.
+    try await transport.addToolApprovalResponse(.init(chatID: "c", approvalID: "r-1", toolCallID: "toolu_1", approved: true))
+    XCTAssertEqual(replies(connection, to: "r-1").count, 1)
+  }
+
+  func testAMessageStillQueuedAtStopIsWithdrawn() async throws {
+    let connection = try FakeConnection(fixtures: [])
+    let transport = ClaudeCodeTransport(sessionID: "s") { _, _ in connection }
+    try await stoppedTurn(transport)
+    try await waitUntil { self.interrupts(connection).count == 1 }
+    let uuid = try XCTUnwrap(connection.written.first?["uuid"]?.string)
+    let interrupt = interrupts(connection)[0]
+    connection.print(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(interrupt)","response":{"still_queued":["\#(uuid)"]}}}"#)
+    try await waitUntil { connection.written.contains { $0["request"]?["subtype"] == .string("cancel_async_message") } }
+    let cancel = try XCTUnwrap(connection.written.first { $0["request"]?["subtype"] == .string("cancel_async_message") })
+    XCTAssertEqual(cancel["request"]?["message_uuid"], .string(uuid))
+
+    // Withdrawn, it never runs and no result comes: the next turn goes ahead.
+    let cancelID = try XCTUnwrap(cancel["request_id"]?.string)
+    connection.print(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(cancelID)","response":{"cancelled":true}}}"#)
+    _ = try await transport.sendMessages(options("Again"))
+    XCTAssertEqual(connection.written.filter { $0["type"] == .string("user") }.count, 2)
+  }
+
+  func testAStopClaudeCodeIgnoresRestartsTheProcess() async throws {
+    let connects = Connects([try FakeConnection(fixtures: []), try FakeConnection(fixtures: ["text"])])
+    let transport = ClaudeCodeTransport(sessionID: "s", stopTimeout: .milliseconds(50), connect: connects.next)
+    try await stoppedTurn(transport)
+    let next = try await read(transport.sendMessages(options("Reply with exactly: Hello from the fixture.")))
+    XCTAssertEqual(text(next), "Hello from the fixture.")
+    XCTAssertTrue(connects.connections[0].isTerminated)
+    XCTAssertEqual(connects.calls.map(\.resuming), [false, true])
+  }
+
+  func testWaitingForAStoppedTurnCanBeCancelled() async throws {
+    let connection = try FakeConnection(fixtures: [])
+    let transport = ClaudeCodeTransport(sessionID: "s", stopTimeout: .seconds(60)) { _, _ in connection }
+    try await stoppedTurn(transport)
+    let again = options("Again")
+    let next = Task { try await transport.sendMessages(again) }
+    try await Task.sleep(for: .milliseconds(50))
+    next.cancel()
+    do {
+      _ = try await next.value
+      XCTFail("a cancelled send went ahead")
+    } catch {
+      XCTAssertTrue(error is CancellationError, "\(error)")
+    }
+    XCTAssertEqual(connection.written.filter { $0["type"] == .string("user") }.count, 1)
+  }
+
+  func testAPromptWithNoTurnIsDenied() async throws {
+    let (transport, connection) = try transport("text")
+    _ = try await read(transport.sendMessages(options()))
+    connection.print(canUseTool("idle"))
+    try await waitUntil { self.replies(connection, to: "idle").isEmpty == false }
+    XCTAssertEqual(replies(connection, to: "idle").first?["behavior"], .string("deny"))
+  }
+
+  // MARK: - Answers
+
+  func testAnAnswerThatIsntAnObjectDeclinesTheQuestion() async throws {
+    let connection = try FakeConnection(fixtures: [])
+    let transport = ClaudeCodeTransport(sessionID: "s") { _, _ in connection }
+    let stream = try await transport.sendMessages(options("Ask me"))
+    connection.print(canUseTool("q-1", tool: "toolu_q"))
+    try await Task.sleep(for: .milliseconds(20))
+    try await transport.addToolOutput(.init(chatID: "c", toolCallID: "toolu_q", toolName: "AskUserQuestion", output: .value(.string("Blue"))))
+    let reply = try XCTUnwrap(replies(connection, to: "q-1").first)
+    XCTAssertEqual(reply["behavior"], .string("deny"))
+
+    // Answered before Claude Code asks, too.
+    try await transport.addToolOutput(.init(chatID: "c", toolCallID: "toolu_early", toolName: "AskUserQuestion", output: .value(.number(1))))
+    connection.print(canUseTool("q-2", tool: "toolu_early"))
+    try await waitUntil { self.replies(connection, to: "q-2").isEmpty == false }
+    XCTAssertEqual(replies(connection, to: "q-2").first?["behavior"], .string("deny"))
+
+    // The turn goes on.
+    connection.print(#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","session_id":"s"}"#)
+    let parts = try await read(stream)
+    guard case .finish(.stop, _)? = parts.last else { return XCTFail("no finish: \(parts)") }
+    XCTAssertFalse(connection.isTerminated)
   }
 
   func testCloseEndsTheProcess() async throws {
@@ -378,6 +547,32 @@ final class ClaudeCodeTransportTests: XCTestCase {
   }
 }
 
+/// Hands out connections in turn, recording what each was started with.
+final class Connects: Sendable {
+  struct Call: Sendable {
+    var sessionID: String
+    var resuming: Bool
+  }
+
+  let connections: [FakeConnection]
+  private let state = Mutex<[Call]>([])
+
+  init(_ connections: [FakeConnection]) {
+    self.connections = connections
+  }
+
+  var calls: [Call] { state.withLock { $0 } }
+
+  @Sendable func next(sessionID: String, resuming: Bool) async throws -> any Connection {
+    let index = state.withLock { calls in
+      calls.append(Call(sessionID: sessionID, resuming: resuming))
+      return calls.count - 1
+    }
+    guard index < connections.count else { throw ClaudeCodeError.signedOut }
+    return connections[index]
+  }
+}
+
 func XCTAssertThrowsUnsupported(_ body: () async throws -> Void, file: StaticString = #filePath, line: UInt = #line) async {
   do {
     try await body()
@@ -411,7 +606,7 @@ final class ClaudeCodeChatStoreTests: XCTestCase {
 
   func testApprovalAndQuestionThroughChatStore() async throws {
     let connection = try FakeConnection(fixtures: ["permission-allow", "ask"])
-    let transport = ClaudeCodeTransport(sessionID: "s") { connection }
+    let transport = ClaudeCodeTransport(sessionID: "s") { _, _ in connection }
     let store = ChatStore(transport: transport, smoothing: .disabled, sendAutomaticallyWhen: nil)
 
     store.sendMessage("Run it")

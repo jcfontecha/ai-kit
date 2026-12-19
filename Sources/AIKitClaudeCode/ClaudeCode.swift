@@ -21,8 +21,12 @@ public struct ClaudeCode: Sendable, Equatable {
     self.environment = environment
   }
 
-  /// Finds `claude`: the given executable, or else the one the user's login shell finds
-  /// (`$SHELL -l -i -c 'command -v claude'`).
+  /// Finds `claude`: the given executable, or else the first `claude` on the user's login-shell
+  /// `PATH` (from `$SHELL -l -i -c`), or else one where Claude Code's installers put it
+  /// (`~/.local/bin`, `~/.claude/local`, Homebrew's and `/usr/local/bin`).
+  ///
+  /// The search is for an executable file, so a shell alias or function named `claude` doesn't
+  /// stand in for one.
   ///
   /// - Throws: `ClaudeCodeError.notInstalled` when there's no `claude` to run,
   ///   `ClaudeCodeError.shellTimedOut` when the login shell doesn't answer within `timeout`.
@@ -39,8 +43,8 @@ public struct ClaudeCode: Sendable, Equatable {
     }
 
     let shell = URL(fileURLWithPath: environment["SHELL"] ?? "/bin/zsh")
-    // Markers keep what an interactive shell prints on start out of the answer.
-    let script = #"printf '\n%s\n%s\n' "\#(claudeMarker)$(command -v claude)" "\#(pathMarker)$PATH""#
+    // A marker keeps what an interactive shell prints on start out of the answer.
+    let script = #"printf '\n%s\n' "\#(pathMarker)$PATH""#
     let output = try await Command(
       executableURL: shell,
       arguments: ["-l", "-i", "-c", script],
@@ -51,22 +55,44 @@ public struct ClaudeCode: Sendable, Equatable {
     return try located(fromShellOutput: output.stdoutText, environment: environment)
   }
 
-  static let claudeMarker = "@@claude="
   static let pathMarker = "@@path="
 
-  static func located(fromShellOutput text: String, environment: [String: String]) throws -> ClaudeCode {
-    var executable: String?
+  static func located(
+    fromShellOutput text: String,
+    environment: [String: String],
+    installLocations: [String]? = nil
+  ) throws -> ClaudeCode {
     var path: String?
-    for line in text.split(whereSeparator: \.isNewline) {
-      if line.hasPrefix(claudeMarker) { executable = String(line.dropFirst(claudeMarker.count)) }
-      if line.hasPrefix(pathMarker) { path = String(line.dropFirst(pathMarker.count)) }
-    }
-    guard let executable, executable.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: executable) else {
-      throw ClaudeCodeError.notInstalled
+    for line in text.split(whereSeparator: \.isNewline) where line.hasPrefix(pathMarker) {
+      path = String(line.dropFirst(pathMarker.count))
     }
     var environment = environment
     if let path, path.isEmpty == false { environment["PATH"] = path }
-    return ClaudeCode(executableURL: URL(fileURLWithPath: executable), environment: environment)
+    let installLocations = installLocations ?? Self.installLocations(home: environment["HOME"] ?? NSHomeDirectory())
+    guard let executable = find(in: (environment["PATH"] ?? "").split(separator: ":").map(String.init) + installLocations) else {
+      throw ClaudeCodeError.notInstalled
+    }
+    return ClaudeCode(executableURL: executable, environment: environment)
+  }
+
+  /// Where Claude Code's installers put `claude`: the native installer, the old local installer
+  /// (which added a shell alias rather than a `PATH` entry), Homebrew and npm.
+  static func installLocations(home: String) -> [String] {
+    ["\(home)/.local/bin", "\(home)/.claude/local", "/opt/homebrew/bin", "/usr/local/bin"]
+  }
+
+  /// The first executable file named `claude` in `directories`.
+  static func find(in directories: [String]) -> URL? {
+    for directory in directories where directory.hasPrefix("/") {
+      let candidate = URL(fileURLWithPath: directory, isDirectory: true).appendingPathComponent("claude")
+      var isDirectory: ObjCBool = false
+      if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
+         isDirectory.boolValue == false,
+         FileManager.default.isExecutableFile(atPath: candidate.path) {
+        return candidate
+      }
+    }
+    return nil
   }
 
   // MARK: - Sign-in

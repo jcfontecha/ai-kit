@@ -26,11 +26,19 @@ struct Translator {
     var withdrawnRequestID: String?
     /// A line to write back at once.
     var reply: JSONValue?
+    /// Claude Code's answer to a control request of ours.
+    var response: ControlResponse?
     var sessionID: String?
     /// The turn's `result` arrived.
     var endsTurn = false
     /// The turn ends with this error rather than its parts' `.error`.
     var failure: ClaudeCodeError?
+  }
+
+  struct ControlResponse: Equatable {
+    var requestID: String
+    var succeeded: Bool
+    var body: JSONValue?
   }
 
   private enum Block {
@@ -71,10 +79,18 @@ struct Translator {
       if line["error"]?.string == "authentication_failed" { signedOut = true }
       output.parts = assistant(line["message"])
     case "user":
-      guard isMainThread(line) else { break }
+      // A subagent's results come under its parent tool call. Only those of tool calls the
+      // chat shows (one it asked permission for) are taken.
       output.parts = toolResults(line["message"])
     case "control_request":
       controlRequest(line, into: &output)
+    case "control_response":
+      guard let response = line["response"], let requestID = response["request_id"]?.string else { break }
+      output.response = ControlResponse(
+        requestID: requestID,
+        succeeded: response["subtype"]?.string == "success",
+        body: response["response"]
+      )
     case "control_cancel_request":
       output.withdrawnRequestID = line["request_id"]?.string
     case "result":

@@ -5,24 +5,54 @@ import AIKitProviders
 @testable import AIKitClaudeCode
 
 final class ClaudeCodeTests: XCTestCase {
-  func testLocateReadsTheLoginShellsAnswer() throws {
+  private func scratchClaude(in folder: String = "") throws -> (scratch: URL, claude: URL) {
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let directory = scratch.appendingPathComponent(folder, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let claude = directory.appendingPathComponent("claude")
+    try "#!/bin/sh\nexit 0\n".write(to: claude, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)
+    return (scratch, claude)
+  }
+
+  func testLocateSearchesTheLoginShellsPath() throws {
+    let (scratch, claude) = try scratchClaude(in: "bin")
+    defer { try? FileManager.default.removeItem(at: scratch) }
     let output = """
     Last login: Fri Dec 18 on ttys001
     welcome to zsh
+    claude: aliased to /somewhere/else
 
-    @@claude=/bin/sh
-    @@path=/opt/homebrew/bin:/usr/bin:/bin
+    @@path=/nowhere:\(claude.deletingLastPathComponent().path):/usr/bin
     """
-    let located = try ClaudeCode.located(fromShellOutput: output, environment: ["HOME": "/Users/me", "PATH": "/usr/bin"])
-    XCTAssertEqual(located.executableURL.path, "/bin/sh")
-    XCTAssertEqual(located.environment, ["HOME": "/Users/me", "PATH": "/opt/homebrew/bin:/usr/bin:/bin"])
+    let located = try ClaudeCode.located(
+      fromShellOutput: output,
+      environment: ["HOME": "/Users/me", "PATH": "/usr/bin"],
+      installLocations: []
+    )
+    XCTAssertEqual(located.executableURL, claude)
+    XCTAssertEqual(located.environment, ["HOME": "/Users/me", "PATH": "/nowhere:\(claude.deletingLastPathComponent().path):/usr/bin"])
 
-    XCTAssertThrowsError(try ClaudeCode.located(fromShellOutput: "@@claude=\n@@path=/usr/bin\n", environment: [:])) {
+    XCTAssertThrowsError(try ClaudeCode.located(fromShellOutput: "@@path=/usr/bin\n", environment: [:], installLocations: [])) {
       XCTAssertEqual($0 as? ClaudeCodeError, .notInstalled)
     }
-    XCTAssertThrowsError(try ClaudeCode.located(fromShellOutput: "@@claude=/nowhere/claude\n", environment: [:])) {
+    // A directory named claude isn't the command.
+    XCTAssertThrowsError(try ClaudeCode.located(fromShellOutput: "@@path=\(scratch.path)\n", environment: [:], installLocations: [])) {
       XCTAssertEqual($0 as? ClaudeCodeError, .notInstalled)
     }
+  }
+
+  func testLocateFindsAClaudeOnlyAnAliasPointsAt() throws {
+    // Claude Code's old local installer put claude in ~/.claude/local and added an alias for it.
+    let (home, claude) = try scratchClaude(in: ".claude/local")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let located = try ClaudeCode.located(
+      fromShellOutput: "@@path=/usr/bin:/bin\n",
+      environment: ["HOME": home.path],
+      installLocations: ClaudeCode.installLocations(home: home.path).filter { $0.hasPrefix(home.path) }
+    )
+    XCTAssertEqual(located.executableURL, claude)
+    XCTAssertEqual(ClaudeCode.installLocations(home: "/Users/me").prefix(2), ["/Users/me/.local/bin", "/Users/me/.claude/local"])
   }
 
   func testLocateRunsTheGivenShell() async throws {
@@ -180,6 +210,63 @@ final class ClaudeCodeTests: XCTestCase {
     ]
     let messages = try SessionFile.messages(from: Data(lines.joined(separator: "\n").utf8))
     XCTAssertEqual(messages.map(\.id), ["u1", "a1", "u3", "a2"])
+  }
+
+  func testHistoryShowsAToolCallWithNoResultAsInterrupted() throws {
+    let lines = [
+      #"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"List files"}}"#,
+      #"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+      #"{"type":"user","uuid":"u2","parentUuid":"a1","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#,
+    ]
+    let messages = try SessionFile.messages(from: Data(lines.joined(separator: "\n").utf8))
+    guard case .tool(let tool)? = messages.last?.parts.last else { return XCTFail("no tool: \(messages)") }
+    XCTAssertEqual(tool.state, .outputError(errorText: SessionFile.interruptedToolText))
+  }
+
+  func testHistoryKeepsTheConversationBeforeACompaction() throws {
+    let lines = [
+      #"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"Before"}}"#,
+      #"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"Reply before"}]}}"#,
+      #"{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"logicalParentUuid":"a1","content":"Conversation compacted"}"#,
+      #"{"type":"user","uuid":"sum","parentUuid":"cb","isCompactSummary":true,"message":{"role":"user","content":"Summary of the earlier conversation"}}"#,
+      #"{"type":"user","uuid":"u2","parentUuid":"sum","message":{"role":"user","content":"After"}}"#,
+      #"{"type":"assistant","uuid":"a2","parentUuid":"u2","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"Reply after"}]}}"#,
+    ]
+    let messages = try SessionFile.messages(from: Data(lines.joined(separator: "\n").utf8))
+    XCTAssertEqual(messages.map(\.id), ["u1", "a1", "u2", "a2"])
+  }
+
+  func testASubagentsPermissionPromptResolvesWithItsResult() {
+    var translator = Translator()
+    _ = translator.beginTurn()
+    let prompt = translator.translate(.object([
+      "type": .string("control_request"),
+      "request_id": .string("r-1"),
+      "request": .object([
+        "subtype": .string("can_use_tool"),
+        "tool_name": .string("Bash"),
+        "tool_use_id": .string("toolu_sub"),
+        "input": .object(["command": .string("ls")]),
+      ]),
+    ]))
+    XCTAssertTrue(prompt.parts.contains(.toolApprovalRequest(approvalID: "r-1", toolCallID: "toolu_sub")))
+
+    func result(of id: String, parent: String) -> JSONValue {
+      .object([
+        "type": .string("user"),
+        "parent_tool_use_id": .string(parent),
+        "message": .object(["role": .string("user"), "content": .array([.object([
+          "type": .string("tool_result"),
+          "tool_use_id": .string(id),
+          "content": .string("a.txt"),
+        ])])]),
+      ])
+    }
+    XCTAssertEqual(translator.translate(result(of: "toolu_sub", parent: "toolu_task")).parts, [
+      .toolOutputAvailable(.init(toolCallID: "toolu_sub", output: .string("a.txt"), providerExecuted: true, dynamic: true)),
+    ])
+    // The subagent's other tool calls aren't in the chat.
+    XCTAssertEqual(translator.translate(result(of: "toolu_other", parent: "toolu_task")).parts, [])
   }
 
   func testSessionFileIsFoundAmongProjects() throws {

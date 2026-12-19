@@ -22,8 +22,10 @@ import AIKit
 ///   tool's input, or with `addToolOutputError` to decline.
 /// - Answers reach Claude Code while the turn is still streaming, so create the `ChatStore`
 ///   with `sendAutomaticallyWhen: nil`.
-/// - `ChatStore.stop()` interrupts the turn. `close()`, or releasing the transport, ends the
-///   process.
+/// - `ChatStore.stop()` interrupts the turn and declines the prompts it leaves. A turn Claude
+///   Code doesn't end within 10 seconds ends with its process.
+/// - A process that ended is started again, with `--resume`, for the next message.
+/// - `close()`, or releasing the transport, ends the process.
 ///
 /// The process runs the user's `claude` as installed and inherits its sign-in; nothing here
 /// reads or handles Claude Code's credentials.
@@ -31,20 +33,42 @@ public actor ClaudeCodeTransport: ChatTransport {
   /// Claude Code's id for this chat's session, to pass as `resuming:` later.
   public private(set) var sessionID: String
 
-  private let connect: @Sendable () async throws -> any Connection
+  /// Starts a `claude` process for the session, continuing it (`--resume`) when `resuming`.
+  typealias Connect = @Sendable (_ sessionID: String, _ resuming: Bool) async throws -> any Connection
+
+  private let connect: Connect
+  /// How long a stopped turn has to end before its process is ended and started again.
+  private let stopTimeout: Duration
+  /// The session exists for Claude Code, so a new process continues it.
+  private var resuming: Bool
   private var connection: (any Connection)?
+  /// Counts processes, so lines and ends from an earlier one are ignored.
+  private var generation = 0
   private var translator = Translator()
   private var turn: Turn?
-  private var waiters: [CheckedContinuation<Void, Never>] = []
+  private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+  private var cancelledWaiters: Set<UUID> = []
   private var prompts: [String: Prompt] = [:]
   private var earlyAnswers: [String: ChatToolOutput] = [:]
-  private var failure: (any Error)?
+  private var closed = false
 
   private struct Turn {
     let id = UUID()
+    /// The `uuid` of the turn's user line, as Claude Code names it in `still_queued`.
+    let messageUUID: String
     let continuation: AsyncThrowingStream<AIUIMessageStreamPart, Error>.Continuation
+    /// The user line went to Claude Code, so the turn ends with its `result`.
+    var written = false
     var stopped = false
+    /// The newest interrupt sent for the stopped turn, and whether Claude Code answered it.
+    var interruptID: String?
+    var interruptAnswered = false
+    /// The `cancel_async_message` sent for the turn's own message while it was still queued.
+    var cancelID: String?
   }
+
+  /// The message Claude Code gets for a prompt the chat stopped listening to.
+  static let stoppedPromptMessage = "The user stopped this turn."
 
   /// - Parameters:
   ///   - claudeCode: The user's Claude Code, from `ClaudeCode.locate()`.
@@ -67,33 +91,38 @@ public actor ClaudeCodeTransport: ChatTransport {
     additionalDirectories: [URL] = [],
     environment: [String: String] = [:]
   ) {
-    let id = sessionID ?? UUID().uuidString.lowercased()
-    let arguments = Self.arguments(
-      sessionID: id,
-      resuming: sessionID != nil,
-      model: model,
-      allowedTools: allowedTools,
-      disallowedTools: disallowedTools,
-      appendSystemPrompt: appendSystemPrompt,
-      additionalDirectories: additionalDirectories
-    )
     let claudeCode = ClaudeCode(
       executableURL: claudeCode.executableURL,
       environment: claudeCode.environment.merging(environment) { $1 }
     )
-    self.init(sessionID: id) {
+    self.init(sessionID: sessionID ?? UUID().uuidString.lowercased(), resuming: sessionID != nil) { id, resuming in
       guard try await claudeCode.status().isSignedIn else { throw ClaudeCodeError.signedOut }
       return try ProcessConnection(
         executableURL: claudeCode.executableURL,
-        arguments: arguments,
+        arguments: Self.arguments(
+          sessionID: id,
+          resuming: resuming,
+          model: model,
+          allowedTools: allowedTools,
+          disallowedTools: disallowedTools,
+          appendSystemPrompt: appendSystemPrompt,
+          additionalDirectories: additionalDirectories
+        ),
         directory: directory,
         environment: claudeCode.environment
       )
     }
   }
 
-  init(sessionID: String, connect: @escaping @Sendable () async throws -> any Connection) {
+  init(
+    sessionID: String,
+    resuming: Bool = false,
+    stopTimeout: Duration = .seconds(10),
+    connect: @escaping Connect
+  ) {
     self.sessionID = sessionID
+    self.resuming = resuming
+    self.stopTimeout = stopTimeout
     self.connect = connect
   }
 
@@ -134,15 +163,13 @@ public actor ClaudeCodeTransport: ChatTransport {
   public func sendMessages(
     _ options: ChatTransportSendMessagesOptions
   ) async throws -> AsyncThrowingStream<AIUIMessageStreamPart, Error> {
-    let line = try Self.userLine(options)
-    // A stopped turn is over for the chat, but Claude Code still ends it with its `result`.
-    while turn != nil {
-      await withCheckedContinuation { waiters.append($0) }
-    }
-    if let failure { throw failure }
+    let messageUUID = UUID().uuidString.lowercased()
+    let line = try Self.userLine(options, uuid: messageUUID)
+    try await waitForTheTurnToEnd()
+    if closed { throw ClaudeCodeError.closed }
 
     let (stream, continuation) = AsyncThrowingStream.makeStream(of: AIUIMessageStreamPart.self)
-    let turn = Turn(continuation: continuation)
+    let turn = Turn(messageUUID: messageUUID, continuation: continuation)
     self.turn = turn
     let id = turn.id
     continuation.onTermination = { [weak self] reason in
@@ -155,8 +182,12 @@ public actor ClaudeCodeTransport: ChatTransport {
 
     do {
       let connection = try await connected()
+      // Stopped or closed while the process started: nothing went to Claude Code.
+      guard self.turn?.id == id else { return stream }
       for part in translator.beginTurn() { continuation.yield(part) }
-      try connection.write(line)
+      connection.write(line)
+      self.turn?.written = true
+      resuming = true
     } catch {
       if self.turn?.id == id { finishTurn(throwing: error) }
       throw error
@@ -174,27 +205,26 @@ public actor ClaudeCodeTransport: ChatTransport {
     guard let prompt = prompts[response.toolCallID], prompt.requestID == response.approvalID else { return }
     prompts[response.toolCallID] = nil
     if response.approved {
-      try answer(prompt, allow: prompt.input)
+      answer(prompt, allow: prompt.input)
     } else {
       translator.denied.insert(prompt.toolCallID)
-      try answer(prompt, deny: response.reason ?? "The user declined this tool call.")
+      deny(prompt, response.reason ?? "The user declined this tool call.")
     }
   }
 
   public func addToolOutput(_ output: ChatToolOutput) async throws {
     guard let prompt = prompts.removeValue(forKey: output.toolCallID) else {
       // A question can show, and be answered, before Claude Code's prompt for it arrives.
-      if turn != nil { earlyAnswers[output.toolCallID] = output }
+      if let turn, turn.stopped == false { earlyAnswers[output.toolCallID] = output }
       return
     }
-    try answer(prompt, with: output)
+    answer(prompt, with: output)
   }
 
   /// Ends the chat's `claude` process. A turn in progress ends without an error.
   public func close() {
-    if failure == nil { failure = ClaudeCodeError.closed }
-    connection?.terminate()
-    connection = nil
+    closed = true
+    endProcess()
     finishTurn(throwing: nil)
   }
 
@@ -202,28 +232,44 @@ public actor ClaudeCodeTransport: ChatTransport {
 
   private func connected() async throws -> any Connection {
     if let connection { return connection }
-    let connection = try await connect()
-    if let failure {
+    // A process that ended (a crash, a failed sign-in mid-turn, a stop it didn't honour) is
+    // started again for the next message, continuing the session.
+    let connection = try await connect(sessionID, resuming)
+    if closed {
       connection.terminate()
-      throw failure
+      throw ClaudeCodeError.closed
     }
+    if let existing = self.connection {
+      // Another send started one first.
+      connection.terminate()
+      return existing
+    }
+    generation += 1
+    let generation = self.generation
     self.connection = connection
     let lines = connection.lines
     Task { [weak self] in
       do {
         for try await line in lines {
           guard let self else { return }
-          await self.receive(line)
+          await self.receive(line, from: generation)
         }
-        await self?.ended(nil)
+        await self?.ended(nil, from: generation)
       } catch {
-        await self?.ended(error)
+        await self?.ended(error, from: generation)
       }
     }
     return connection
   }
 
-  private func receive(_ line: String) {
+  private func endProcess() {
+    connection?.terminate()
+    connection = nil
+    generation += 1
+  }
+
+  private func receive(_ line: String, from generation: Int) {
+    guard generation == self.generation else { return }
     // Claude Code writes only JSON lines on stdout; anything else isn't for the chat.
     guard let json = try? JSONValue.decode(Data(line.utf8)) else { return }
     let output = translator.translate(json)
@@ -231,47 +277,144 @@ public actor ClaudeCodeTransport: ChatTransport {
     if let withdrawn = output.withdrawnRequestID {
       prompts = prompts.filter { $0.value.requestID != withdrawn }
     }
-    if let turn, turn.stopped == false {
-      for part in output.parts { turn.continuation.yield(part) }
-    }
-    do {
-      if let reply = output.reply { try send(reply) }
-      if let prompt = output.prompt {
-        if let answer = earlyAnswers.removeValue(forKey: prompt.toolCallID) {
-          try self.answer(prompt, with: answer)
-        } else {
-          prompts[prompt.toolCallID] = prompt
-        }
-      }
-    } catch {
-      ended(error)
+    if let response = output.response {
+      received(response)
       return
     }
-    if output.endsTurn { finishTurn(throwing: output.failure) }
+    let listening = turn.map { $0.stopped == false } ?? false
+    if listening, let turn {
+      for part in output.parts { turn.continuation.yield(part) }
+    }
+    if let reply = output.reply { send(reply) }
+    if let prompt = output.prompt {
+      if listening == false {
+        // Nobody is there to answer: a stopped turn, or none at all.
+        deny(prompt, Self.stoppedPromptMessage, interrupt: true)
+      } else if let answer = earlyAnswers.removeValue(forKey: prompt.toolCallID) {
+        self.answer(prompt, with: answer)
+      } else {
+        prompts[prompt.toolCallID] = prompt
+      }
+    }
+    if output.endsTurn {
+      finishTurn(throwing: output.failure)
+    } else if let turn, turn.stopped, turn.interruptAnswered,
+              output.prompt != nil || output.parts.contains(.startStep) {
+      // Claude Code took the interrupt and still went on to another step: ask again.
+      interrupt()
+    }
   }
 
-  private func ended(_ error: (any Error)?) {
-    if failure == nil { failure = error ?? ClaudeCodeError.closed }
+  /// Claude Code's answer to an interrupt or a `cancel_async_message` of the stopped turn.
+  private func received(_ response: Translator.ControlResponse) {
+    guard var turn, turn.stopped else { return }
+    if response.requestID == turn.interruptID {
+      turn.interruptAnswered = true
+      self.turn = turn
+      // The turn's message hadn't started: the interrupt stopped nothing and it would still
+      // run. Withdraw it.
+      let queued = (response.body?["still_queued"]?.array ?? []).compactMap { $0.string ?? $0["uuid"]?.string }
+      for uuid in queued {
+        let requestID = UUID().uuidString.lowercased()
+        if uuid == turn.messageUUID {
+          turn.cancelID = requestID
+          self.turn = turn
+        }
+        send(.object([
+          "type": .string("control_request"),
+          "request_id": .string(requestID),
+          "request": .object(["subtype": .string("cancel_async_message"), "message_uuid": .string(uuid)]),
+        ]))
+      }
+    } else if response.requestID == turn.cancelID {
+      if response.succeeded, response.body?["cancelled"]?.bool == true {
+        // Withdrawn before it ran: no `result` is owed.
+        finishTurn(throwing: nil)
+      } else {
+        // It was taken for a turn after all: stop that turn.
+        interrupt()
+      }
+    }
+  }
+
+  private func ended(_ error: (any Error)?, from generation: Int) {
+    guard generation == self.generation else { return }
     connection = nil
-    finishTurn(throwing: error)
+    self.generation += 1
+    finishTurn(throwing: closed ? nil : error)
   }
 
-  /// Interrupts the turn the chat stopped listening to.
+  /// Stops the turn the chat stopped listening to.
   private func stop(_ id: UUID) {
     guard var turn, turn.id == id, turn.stopped == false else { return }
     turn.stopped = true
     self.turn = turn
     turn.continuation.finish()
-    prompts = [:]
     earlyAnswers = [:]
-    do {
-      try send(.object([
-        "type": .string("control_request"),
-        "request_id": .string(UUID().uuidString.lowercased()),
-        "request": .object(["subtype": .string("interrupt")]),
-      ]))
-    } catch {
-      ended(error)
+    guard turn.written, connection != nil else {
+      finishTurn(throwing: nil)
+      return
+    }
+    // A prompt left unanswered would keep the turn from ever ending.
+    let waiting = prompts.values
+    prompts = [:]
+    for prompt in waiting { deny(prompt, Self.stoppedPromptMessage, interrupt: true) }
+    interrupt()
+    let timeout = stopTimeout
+    Task { [weak self] in
+      try? await Task.sleep(for: timeout)
+      await self?.stopTimedOut(id)
+    }
+  }
+
+  private func interrupt() {
+    guard var turn else { return }
+    let requestID = UUID().uuidString.lowercased()
+    turn.interruptID = requestID
+    turn.interruptAnswered = false
+    self.turn = turn
+    send(.object([
+      "type": .string("control_request"),
+      "request_id": .string(requestID),
+      "request": .object(["subtype": .string("interrupt")]),
+    ]))
+  }
+
+  /// The stopped turn never ended: end the process. The next message starts it again.
+  private func stopTimedOut(_ id: UUID) {
+    guard let turn, turn.id == id else { return }
+    endProcess()
+    finishTurn(throwing: nil)
+  }
+
+  /// Waits for the turn before to end, stopping it if the chat hasn't. A stopped turn ends
+  /// within `stopTimeout`, so this doesn't wait longer than that.
+  private func waitForTheTurnToEnd() async throws {
+    while let open = turn {
+      try Task.checkCancellation()
+      if open.stopped == false { stop(open.id) }
+      guard turn != nil else { break }
+      let id = UUID()
+      await withTaskCancellationHandler {
+        await withCheckedContinuation { continuation in
+          if cancelledWaiters.remove(id) != nil {
+            continuation.resume()
+          } else {
+            waiters[id] = continuation
+          }
+        }
+      } onCancel: {
+        Task { await self.cancelWait(id) }
+      }
+    }
+    try Task.checkCancellation()
+  }
+
+  private func cancelWait(_ id: UUID) {
+    if let waiter = waiters.removeValue(forKey: id) {
+      waiter.resume()
+    } else {
+      cancelledWaiters.insert(id)
     }
   }
 
@@ -286,51 +429,55 @@ public actor ClaudeCodeTransport: ChatTransport {
     turn = nil
     prompts = [:]
     earlyAnswers = [:]
-    let waiting = waiters
-    waiters = []
+    let waiting = waiters.values
+    waiters = [:]
     for waiter in waiting { waiter.resume() }
   }
 
-  private func send(_ json: JSONValue) throws {
-    guard let connection else { throw failure ?? ClaudeCodeError.closed }
-    try connection.write(json.line())
+  /// Writes a line for Claude Code. With no process, there's nobody to tell.
+  private func send(_ json: JSONValue) {
+    guard let connection, let line = try? json.line() else { return }
+    connection.write(line)
   }
 
   // MARK: - Answers
 
-  private func answer(_ prompt: Prompt, with output: ChatToolOutput) throws {
+  private func answer(_ prompt: Prompt, with output: ChatToolOutput) {
     switch output.output {
     case .value(let value):
-      guard case .object(let answer) = value, case .object(var input) = prompt.input else {
-        throw ClaudeCodeError.unsupported(
-          "Answer \(prompt.toolName) with an object, such as {\"answers\": {\"<question>\": \"<label>\"}}."
-        )
+      guard case .object(let answer) = value else {
+        // Claude Code is waiting: a bad answer declines the call instead of leaving it there.
+        deny(prompt, "The app answered \(prompt.toolName) with something other than an object, so it has no answer.")
+        return
       }
+      var input = prompt.input.object ?? [:]
       input.merge(answer) { $1 }
-      try self.answer(prompt, allow: .object(input))
+      self.answer(prompt, allow: .object(input))
     case .error(let message):
-      try answer(prompt, deny: message)
+      deny(prompt, message)
     }
   }
 
-  private func answer(_ prompt: Prompt, allow input: JSONValue) throws {
-    try reply(to: prompt, [
+  private func answer(_ prompt: Prompt, allow input: JSONValue) {
+    reply(to: prompt, [
       "behavior": .string("allow"),
       "updatedInput": input,
       "toolUseID": .string(prompt.toolCallID),
     ])
   }
 
-  private func answer(_ prompt: Prompt, deny message: String) throws {
-    try reply(to: prompt, [
+  private func deny(_ prompt: Prompt, _ message: String, interrupt: Bool = false) {
+    var result: [String: JSONValue] = [
       "behavior": .string("deny"),
       "message": .string(message),
       "toolUseID": .string(prompt.toolCallID),
-    ])
+    ]
+    if interrupt { result["interrupt"] = .bool(true) }
+    reply(to: prompt, result)
   }
 
-  private func reply(to prompt: Prompt, _ result: [String: JSONValue]) throws {
-    try send(.object([
+  private func reply(to prompt: Prompt, _ result: [String: JSONValue]) {
+    send(.object([
       "type": .string("control_response"),
       "response": .object([
         "subtype": .string("success"),
@@ -343,7 +490,7 @@ public actor ClaudeCodeTransport: ChatTransport {
   // MARK: - Messages
 
   /// The newest user message as one stream-json line: its text, images and PDFs.
-  static func userLine(_ options: ChatTransportSendMessagesOptions) throws -> Data {
+  static func userLine(_ options: ChatTransportSendMessagesOptions, uuid: String = UUID().uuidString.lowercased()) throws -> Data {
     guard options.trigger == .submitMessage, options.messageID == nil else {
       throw ClaudeCodeError.unsupported("Claude Code keeps its own history, so it can't regenerate or edit an earlier message.")
     }
@@ -371,6 +518,8 @@ public actor ClaudeCodeTransport: ChatTransport {
       "message": .object(["role": .string("user"), "content": .array(content)]),
       "parent_tool_use_id": .null,
       "session_id": .string(""),
+      // Claude Code names the message by it, as in an interrupt's `still_queued`.
+      "uuid": .string(uuid),
     ]).line()
   }
 

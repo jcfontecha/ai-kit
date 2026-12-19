@@ -4,7 +4,9 @@ import AIKit
 
 /// Reads Claude Code's own session file (`<projects>/<project>/<session id>.jsonl`), the way the
 /// Agent SDK's `getSessionMessages` does: entries link to their parent by `parentUuid`, and the
-/// conversation is the chain that ends at the newest message.
+/// conversation is the chain that ends at the newest message. A compaction starts a new chain
+/// whose boundary names the old one's end as `logicalParentUuid`; the chain continues there, so
+/// the conversation before `/compact` stays.
 enum SessionFile {
   static func find(sessionID: String, in projects: URL) -> URL? {
     // Session ids are UUIDs; anything else never names a file.
@@ -39,7 +41,7 @@ enum SessionFile {
     var next = leaf
     while let uuid = next, seen.insert(uuid).inserted, let entry = entries[uuid] {
       chain.append(entry)
-      next = entry["parentUuid"]?.string
+      next = entry["parentUuid"]?.string ?? entry["logicalParentUuid"]?.string
     }
     return conversation(chain.reversed())
   }
@@ -50,7 +52,15 @@ enum SessionFile {
     var step: String?
 
     func flush() {
-      if let message = assistant { messages.append(message) }
+      if var message = assistant {
+        // A tool call with no result was cut off: the turn was stopped or the process ended.
+        for index in message.parts.indices {
+          guard case .tool(var tool) = message.parts[index], tool.state == .inputAvailable else { continue }
+          tool.state = .outputError(errorText: interruptedToolText)
+          message.parts[index] = .tool(tool)
+        }
+        messages.append(message)
+      }
       assistant = nil
       step = nil
     }
@@ -139,6 +149,9 @@ enum SessionFile {
     flush()
     return messages
   }
+
+  /// A reloaded tool call's error when it never got a result.
+  static let interruptedToolText = "Interrupted before it finished."
 
   /// The text Claude Code records in place of a turn the user stopped.
   static let interruptionMarker = "[Request interrupted by user"

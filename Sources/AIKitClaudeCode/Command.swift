@@ -5,6 +5,9 @@ import Synchronization
 /// Runs a command to its end: stdin from /dev/null, stdout and stderr read side by side, the end
 /// told by the termination handler (`waitUntilExit` on a dispatch thread can miss it and wait
 /// forever), and the process terminated on timeout or task cancellation.
+///
+/// Once the process has ended, its output is read for at most `drainTimeout` more: something it
+/// left running in the background (a login shell's startup files can) may hold the pipes open.
 struct Command {
   struct Output {
     var status: Int32
@@ -20,6 +23,7 @@ struct Command {
   var arguments: [String]
   var environment: [String: String]
   var timeout: Duration?
+  var drainTimeout: Duration = .seconds(1)
 
   func run() async throws -> Output {
     let process = Process()
@@ -38,34 +42,50 @@ struct Command {
       ended.finish()
     }
     try process.run()
+    let out = PipeReader(stdout.fileHandleForReading)
+    let err = PipeReader(stderr.fileHandleForReading)
 
     let timedOut = Mutex(false)
     let late = timeout.map { timeout in
       Task {
         try await Task.sleep(for: timeout)
         timedOut.withLock { $0 = true }
-        process.terminate()
+        Self.end(process)
       }
     }
 
     return await withTaskCancellationHandler {
-      async let out = Self.readToEnd(stdout.fileHandleForReading)
-      async let err = Self.readToEnd(stderr.fileHandleForReading)
+      async let outData = Self.collect(out.chunks)
+      async let errData = Self.collect(err.chunks)
       var status: Int32 = -1
       for await code in ends { status = code }
       late?.cancel()
-      return Output(status: status, stdout: await out, stderr: await err, timedOut: timedOut.withLock { $0 })
+      let drain = drainTimeout
+      let stop = Task {
+        try await Task.sleep(for: drain)
+        out.stop()
+        err.stop()
+      }
+      let output = Output(status: status, stdout: await outData, stderr: await errData, timedOut: timedOut.withLock { $0 })
+      stop.cancel()
+      out.stop()
+      err.stop()
+      return output
     } onCancel: {
-      process.terminate()
+      Self.end(process)
     }
   }
 
-  private static func readToEnd(_ handle: FileHandle) async -> Data {
-    await withCheckedContinuation { continuation in
-      DispatchQueue.global(qos: .utility).async {
-        continuation.resume(returning: handle.readDataToEndOfFile())
-      }
-    }
+  /// SIGTERM to the process's group (Foundation starts it as the leader of its own).
+  private static func end(_ process: Process) {
+    guard process.isRunning else { return }
+    kill(-process.processIdentifier, SIGTERM)
+  }
+
+  private static func collect(_ chunks: AsyncStream<Data>) async -> Data {
+    var data = Data()
+    for await chunk in chunks { data.append(chunk) }
+    return data
   }
 }
 #endif

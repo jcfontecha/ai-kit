@@ -43,8 +43,8 @@ final class FakeConnection: Connection {
 
   var written: [JSONValue] { state.withLock { $0.written } }
 
-  func write(_ line: Data) throws {
-    let json = try JSONValue.decode(line)
+  func write(_ line: Data) {
+    guard let json = try? JSONValue.decode(line) else { return }
     let output: [String] = state.withLock { state in
       state.written.append(json)
       guard let input = state.records.firstIndex(where: \.isInput) else { return [] }
