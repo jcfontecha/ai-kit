@@ -51,9 +51,18 @@ public struct ApprovalBanner: View {
           Button("Reject") { onReject?() }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            #if os(macOS)
+            // Answerable without leaving the composer: Command-Period rejects, Command-Return approves.
+            .keyboardShortcut(".", modifiers: .command)
+            .help("Reject (⌘.)")
+            #endif
           Button("Approve") { onApprove?() }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
+            #if os(macOS)
+            .keyboardShortcut(.return, modifiers: .command)
+            .help("Approve (⌘↩)")
+            #endif
         }
 
       case .approved:

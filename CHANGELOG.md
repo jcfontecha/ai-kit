@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A live work log row swaps tools with a quick fade: the next tool's line fades in as the last one fades out,
+  both drifting up a few points. Nothing clips them, so the outgoing line no longer slides behind an edge.
 - A new composer placeholder crossfades with the old one in place, instead of the old one vanishing before
   the new one fades in. Changing it often, or again mid-fade, doesn't snap or move the field.
 - Send takes taps anywhere in its 36pt control slot. Grayed out on the resting composer, a tap on it opens the
@@ -90,6 +92,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays still under the pointer, and `+`, the microphone and the model picker light up on hover.
 - On macOS the model picker is a menu: the models, then the selected model's reasoning levels.
 - On macOS the conversation and its composer share a centered column at most 720pt wide.
+- On macOS a work group lists every row it holds when opened, instead of more than eight rows in a
+  264pt scroll inside the conversation.
+- On macOS tool rows, work groups and a turn's `Worked for …` fold brighten their chevron on hover, and
+  Right Arrow and Left Arrow open and close them when focused.
+- On macOS `ApprovalBanner` answers from the keyboard: Command-Return approves and Command-Period
+  rejects. Each button's tooltip names its key.
 
 ### Removed
 
@@ -103,6 +111,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   glow out; before, it held the glow while the composer rose, then dropped it in a single frame.
 - On macOS, Return in the composer sends instead of selecting the text, and pasting or dropping an
   image attaches it through `onPasteImages`.
+- On macOS, opening or closing a tool row, work group, fold, reasoning trace or code block's wrap at the
+  bottom of the conversation no longer pushes the clicked header up under the pointer: the row grows
+  below it. Following the bottom resumes once the row settles, if the end is still in view.
+- On macOS a Markdown table in a wide conversation keeps its header row and every row, at its natural
+  width, instead of spreading its columns and clipping its last row.
 
 ## [0.1.0] - 2026-02-24
 

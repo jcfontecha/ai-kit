@@ -15,6 +15,7 @@ public struct ToolPartReasoningView: View {
 
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.chatTheme) private var chatTheme
+  @Environment(\.conversationWillResizeRow) private var willResizeRow
 
   @State private var isOpenState: Bool
 
@@ -114,7 +115,10 @@ public struct ToolPartReasoningView: View {
   private var isExpandedBinding: Binding<Bool> {
     Binding(
       get: { resolvedIsOpen },
-      set: { setOpen($0) }
+      set: { open in
+        willResizeRow()
+        setOpen(open)
+      }
     )
   }
 
