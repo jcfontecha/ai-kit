@@ -116,7 +116,11 @@ public struct ToolPartView: View {
       if awaitingApproval {
         ApprovalBanner(
           state: .requested,
-          message: "Approve running “\(tool.title ?? tool.toolName)”?",
+          message: ToolWorkPresentation.approvalMessage(
+            for: tool,
+            statusStrings: resolvedStatusStrings,
+            provider: summaryProvider
+          ),
           onApprove: { sendApproval?(true, nil) },
           onReject: { sendApproval?(false, nil) }
         )
@@ -136,6 +140,7 @@ public struct ToolPartView: View {
       ToolPartDefaultContent(
         tool: tool,
         sendApproval: sendApproval,
+        statusStrings: resolvedStatusStrings,
         includeApprovalBanner: suppressApprovalBanner == false,
         topPadding: 0
       )
@@ -154,8 +159,12 @@ public struct ToolPartView: View {
 struct ToolPartDefaultContent: View {
   let tool: ChatToolPart
   let sendApproval: ((_ approved: Bool, _ reason: String?) -> Void)?
+  var statusStrings: ToolStatusStrings?
   var includeApprovalBanner: Bool = true
   var topPadding: CGFloat = 10
+
+  @Environment(\.chatTheme) private var chatTheme
+  @Environment(\.assistantMessageToolSummaryProvider) private var summaryProvider
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -187,7 +196,11 @@ struct ToolPartDefaultContent: View {
       if includeApprovalBanner, case .approvalRequested = tool.state {
         ApprovalBanner(
           state: .requested,
-          message: "Approve running “\(tool.title ?? tool.toolName)”?",
+          message: ToolWorkPresentation.approvalMessage(
+            for: tool,
+            statusStrings: statusStrings ?? chatTheme.tool.defaultStatusStrings,
+            provider: summaryProvider
+          ),
           onApprove: { sendApproval?(true, nil) },
           onReject: { sendApproval?(false, nil) }
         )

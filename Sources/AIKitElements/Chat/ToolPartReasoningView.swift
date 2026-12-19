@@ -106,7 +106,7 @@ public struct ToolPartReasoningView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 16)
     } else {
-      ToolPartDefaultContent(tool: tool, sendApproval: sendApproval)
+      ToolPartDefaultContent(tool: tool, sendApproval: sendApproval, statusStrings: resolvedStatusStrings)
         .padding(.top, 16)
     }
   }

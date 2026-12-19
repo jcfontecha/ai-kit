@@ -3,7 +3,7 @@ import AIKit
 import AIKitElements
 
 /// A coding agent's chat in a narrow side pane beside a dark editor's viewer: a long, tool-heavy
-/// transcript (Bash, Read, Edit and Grep calls, one failure, a pending approval), a turn that streams
+/// transcript (Bash, Read, Edit, Grep and Skill calls, one failure, a pending approval with no title), a turn that streams
 /// many tool calls and stops for approval, and a question answered from the composer.
 struct SidePaneChatDemoView: View {
   @State private var messages: [ChatMessage] = SidePaneFixture.transcript()
@@ -132,7 +132,14 @@ struct SidePaneChatDemoView: View {
         .tool(.init(
           toolCallID: request.id,
           toolName: "AskUserQuestion",
-          input: .object(["questions": .array(request.questions.map { .string($0.question) })]),
+          input: .object(["questions": .array(request.questions.map { question in
+            .object([
+              "question": .string(question.question),
+              "header": .string(question.header),
+              "options": .array(question.options.map { .object(["label": .string($0.label)]) }),
+              "multiSelect": .bool(question.multiSelect),
+            ])
+          })]),
           state: .inputAvailable
         )),
       ]
@@ -216,7 +223,6 @@ struct SidePaneChatDemoView: View {
         parts.append(.tool(.init(
           toolCallID: pushID,
           toolName: "Bash",
-          title: "git push --force-with-lease origin t3/silence-trim",
           input: pushInput,
           approval: .init(id: approvalID),
           state: .approvalRequested(approvalID: approvalID)
@@ -231,7 +237,7 @@ struct SidePaneChatDemoView: View {
         mutate { parts in
           guard let i = parts.lastIndex(where: { if case .tool(let t) = $0 { t.toolCallID == pushID } else { false } }) else { return }
           parts[i] = .tool(.init(
-            toolCallID: pushID, toolName: "Bash", title: "git push --force-with-lease origin t3/silence-trim",
+            toolCallID: pushID, toolName: "Bash",
             input: pushInput, output: .object(["stdout": .string("To github.com:slate/slate-native.git\n * [new branch] t3/silence-trim -> t3/silence-trim")]),
             approval: .init(id: approvalID, approved: true), state: .outputAvailable(preliminary: false)
           ))
@@ -410,6 +416,14 @@ private enum SidePaneFixture {
       role: .assistant,
       parts: [
         .tool(.init(
+          toolCallID: "c-push-skill",
+          toolName: "Skill",
+          input: .object(["skill": .string("slate")]),
+          output: .string("Launching skill: slate"),
+          state: .outputAvailable(preliminary: false)
+        )),
+        .stepStart,
+        .tool(.init(
           toolCallID: "c-push-status",
           toolName: "Bash",
           input: .object(["command": .string("git status --short && git log --oneline -3")]),
@@ -420,8 +434,7 @@ private enum SidePaneFixture {
         .tool(.init(
           toolCallID: "c-push",
           toolName: "Bash",
-          title: "git push --force-with-lease origin t3/timeline-trim",
-          input: .object(["command": .string("git push --force-with-lease origin t3/timeline-trim")]),
+          input: .object(["command": .string("git push --force-with-lease origin t3/timeline-trim"), "description": .string("Push the branch")]),
           approval: .init(id: "approval-push"),
           state: .approvalRequested(approvalID: "approval-push")
         )),

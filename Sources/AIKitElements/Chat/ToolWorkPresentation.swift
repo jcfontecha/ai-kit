@@ -174,7 +174,8 @@ public enum ToolWorkPresentation {
       || tokenSet.contains("delete") && tokenSet.contains("file")
       || lower.contains("apply_patch")
       || lower.contains("str_replace")
-      || lower.contains("notebookedit") {
+      || lower.contains("notebookedit")
+      || lower == "multiedit" {
       return .edit
     }
 
@@ -192,11 +193,13 @@ public enum ToolWorkPresentation {
       || tokenSet.contains("rg")
       || tokenSet.contains("glob")
       || tokenSet.contains("find")
+      || lower == "websearch"
       || (tokenSet.contains("search") && tokenSet.contains("web") == false) {
       return .search
     }
 
     if tokenSet.contains("web")
+      || lower == "webfetch"
       || tokenSet.contains("browser")
       || tokenSet.contains("http")
       || (tokenSet.contains("fetch") && (tokenSet.contains("url") || tokenSet.contains("web") || tokenSet.contains("page"))) {
@@ -228,7 +231,8 @@ public enum ToolWorkPresentation {
     let category = classify(toolName: tool.toolName)
     let loading = isLoading(tool.state)
     let failed = isError(tool.state)
-    let detail = extractDetail(from: tool, category: category)
+    let claudeCode = claudeCodeWording(for: tool)
+    let detail = claudeCode.map(\.detail) ?? extractDetail(from: tool, category: category)
 
     // If the host provided tool-specific status strings (e.g. "Searching for exercises…" / "Found exercises"),
     // prefer them over generic verbs while still keeping any concise detail.
@@ -260,7 +264,13 @@ public enum ToolWorkPresentation {
         return approvalLabel
       }
       if isAwaitingApproval(tool.state) {
-        return detail == nil ? "Approve \(humanizedToolName(tool.title ?? tool.toolName))" : "Approve"
+        if detail != nil { return "Approve" }
+        if let claudeCode { return "Approve \(lowercasingFirst(claudeCode.loading))" }
+        return "Approve \(humanizedToolName(tool.title ?? tool.toolName))"
+      }
+      if let claudeCode {
+        if failed { return claudeCode.failed }
+        return loading ? claudeCode.loading : claudeCode.done
       }
       switch category {
       case .read:
@@ -288,12 +298,53 @@ public enum ToolWorkPresentation {
 
     return ToolWorkSummary(
       category: category,
-      iconName: failed ? "exclamationmark.circle" : category.defaultIconName,
+      iconName: failed ? "exclamationmark.circle" : (claudeCode?.iconName ?? category.defaultIconName),
       action: action,
       detail: detail?.text,
       usesMonospaceDetail: detail?.monospace ?? false,
       prefersMiddleTruncation: detail?.middleTruncate ?? false
     )
+  }
+
+  /// The question an approval card asks, in the words the tool's work-log row uses: what will run
+  /// ("Approve running “git push origin main”?", "Approve editing “Chat/Conversation.swift”?",
+  /// "Approve using the slate skill?"). A tool the presentation can't describe falls back to its title
+  /// or name. A host that supplies its own summary or status strings owns the row's wording, so the
+  /// card keeps the name there rather than guess a sentence around it.
+  public static func approvalMessage(
+    for tool: ChatToolPart,
+    statusStrings: ToolStatusStrings? = nil,
+    provider: ToolSummaryProvider? = nil
+  ) -> String {
+    let named = "Approve running “\(tool.title ?? tool.toolName)”?"
+    if provider?(tool, statusStrings) != nil { return named }
+    if let statusStrings, statusStrings != .standard { return named }
+
+    func quoted(_ detail: String) -> String {
+      detail.hasPrefix("“") ? detail : "“\(detail)”"
+    }
+
+    if let claudeCode = claudeCodeWording(for: tool) {
+      let phrase = lowercasingFirst(claudeCode.loading)
+      guard let detail = claudeCode.detail?.text else { return "Approve \(phrase)?" }
+      return "Approve \(phrase) \(quoted(detail))?"
+    }
+
+    let category = classify(toolName: tool.toolName)
+    guard category != .generic, var detail = extractDetail(from: tool, category: category) else { return named }
+    // The row folds a command onto one line; the card keeps its line breaks, because a flattened
+    // `echo a # note⏎echo b` would show the second command as part of the comment.
+    if category == .command, let command = rawCommand(of: tool) { detail = ExtractedDetail(text: command, monospace: true, middleTruncate: false) }
+    let verb: String
+    switch category {
+    case .read: verb = "reading"
+    case .search: verb = "searching"
+    case .edit: verb = "editing"
+    case .command: verb = "running"
+    case .web: verb = "fetching"
+    case .generic: return named
+    }
+    return "Approve \(verb) \(quoted(detail.text))?"
   }
 
   /// Summarizes a collapsed run of tools (and optionally folded reasoning steps) into a concise
@@ -574,6 +625,101 @@ public enum ToolWorkPresentation {
     let middleTruncate: Bool
   }
 
+  /// Wording for Claude Code's own tools, whose names ("Skill", "AskUserQuestion") the category
+  /// heuristic can't read. File, shell and search tools are left to the heuristic, which already
+  /// understands their inputs.
+  private struct ClaudeCodeWording {
+    let loading: String
+    let done: String
+    let failed: String
+    let iconName: String
+    let detail: ExtractedDetail?
+  }
+
+  private static func claudeCodeWording(for tool: ChatToolPart) -> ClaudeCodeWording? {
+    let fields: [String: JSONValue]
+    if case let .object(dict)? = tool.input ?? tool.rawInput { fields = dict } else { fields = [:] }
+
+    func plain(_ text: String?) -> ExtractedDetail? {
+      text.map { ExtractedDetail(text: singleLine($0), monospace: false, middleTruncate: false) }
+    }
+
+    switch tool.toolName {
+    case "Skill":
+      let name = firstString(in: fields, keys: ["skill", "name", "command"])
+      return ClaudeCodeWording(
+        loading: name.map { "Using the \($0) skill" } ?? "Using a skill",
+        done: name.map { "Used the \($0) skill" } ?? "Used a skill",
+        failed: "Skill failed",
+        iconName: "book.closed",
+        detail: nil
+      )
+    case "AskUserQuestion":
+      var question: String?
+      if case let .array(questions)? = fields["questions"], let first = questions.first {
+        switch first {
+        case .string(let text): question = text
+        case .object(let dict): question = firstString(in: dict, keys: ["question", "header"])
+        default: break
+        }
+      }
+      return ClaudeCodeWording(
+        loading: "Asking",
+        done: "Asked",
+        failed: "Question failed",
+        iconName: "questionmark.bubble",
+        detail: plain(question)
+      )
+    case "TodoWrite":
+      var current: String?
+      if case let .array(todos)? = fields["todos"] {
+        for case let .object(todo) in todos where todo["status"] == .string("in_progress") {
+          current = firstString(in: todo, keys: ["activeForm", "content"])
+          break
+        }
+      }
+      return ClaudeCodeWording(
+        loading: "Updating todos",
+        done: "Updated todos",
+        failed: "Todo update failed",
+        iconName: "checklist",
+        detail: plain(current)
+      )
+    case "WebSearch":
+      return ClaudeCodeWording(
+        loading: "Searching the web",
+        done: "Searched the web",
+        failed: "Search failed",
+        iconName: "globe",
+        detail: firstString(in: fields, keys: ["query", "q"]).map {
+          ExtractedDetail(text: "“\(singleLine($0))”", monospace: false, middleTruncate: false)
+        }
+      )
+    case "Task", "Agent":
+      return ClaudeCodeWording(
+        loading: "Delegating",
+        done: "Delegated",
+        failed: "Delegation failed",
+        iconName: "person.2",
+        detail: plain(firstString(in: fields, keys: ["description", "subagent_type"]))
+      )
+    case "ExitPlanMode":
+      return ClaudeCodeWording(
+        loading: "Proposing a plan",
+        done: "Proposed a plan",
+        failed: "Plan failed",
+        iconName: "list.bullet.clipboard",
+        detail: nil
+      )
+    default:
+      return nil
+    }
+  }
+
+  private static func lowercasingFirst(_ text: String) -> String {
+    text.prefix(1).lowercased() + text.dropFirst()
+  }
+
   private static func extractDetail(from tool: ChatToolPart, category: ToolWorkCategory) -> ExtractedDetail? {
     guard let value = tool.input ?? tool.rawInput else { return nil }
     if case let .string(raw) = value {
@@ -586,7 +732,7 @@ public enum ToolWorkPresentation {
     switch category {
     case .read, .edit:
       if let path = firstString(in: dict, keys: [
-        "file_path", "filePath", "path", "Path", "target_file", "TargetFile", "filename", "file",
+        "file_path", "filePath", "path", "Path", "target_file", "TargetFile", "filename", "file", "notebook_path",
       ]) {
         return ExtractedDetail(text: compactPath(path), monospace: true, middleTruncate: true)
       }
@@ -623,6 +769,18 @@ public enum ToolWorkPresentation {
     }
 
     return nil
+  }
+
+  private static func rawCommand(of tool: ChatToolPart) -> String? {
+    switch tool.input ?? tool.rawInput {
+    case .string(let raw)?:
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      return trimmed.isEmpty ? nil : trimmed
+    case .object(let dict)?:
+      return firstString(in: dict, keys: ["command", "cmd", "CommandLine", "script"])
+    default:
+      return nil
+    }
   }
 
   private static func firstString(in dict: [String: JSONValue], keys: [String]) -> String? {

@@ -27,7 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Reloaded history shows a tool call that never got a result as failed, and keeps the
     conversation from before a `/compact`.
   - A subagent's tool call that asked permission is resolved when its result arrives.
-
+- Claude Code's tools read in words. `Skill` shows as "Using the slate skill" / "Used the slate skill",
+  `AskUserQuestion` as "Asking" / "Asked" with the question, and `TodoWrite`, `WebSearch`, `Task`,
+  `ExitPlanMode`, `WebFetch`, `MultiEdit` and `NotebookEdit` stop showing raw names. The approval card
+  now says what will run in the same words as its row (`Approve running “git push origin main”?`,
+  `Approve editing “Chat/Conversation.swift”?`, `Approve using the slate skill?`) instead of the tool's
+  name. `ToolWorkPresentation.approvalMessage(for:statusStrings:provider:)` builds that sentence.
 - `AIKitOpenAI` model implementations: Responses API and Chat Completions language
   models, embeddings, image generation (incl. multipart edits), transcription, and speech.
 - `dynamicTool(...)`: runtime-schema tools registered alongside statically-typed `ToolSpec`.
