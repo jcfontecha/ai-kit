@@ -38,6 +38,7 @@ Then depend on one or more products:
 - `AIKitReplicate`
 - `AIKitFal`
 - `AIKitApple`
+- `AIKitClaudeCode` (macOS): chat on the user's own installed Claude Code, run unmodified, never touching its credentials
 - `AIKitMacro`
 
 ## Quickstart

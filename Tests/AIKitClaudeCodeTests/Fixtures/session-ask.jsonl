@@ -1,0 +1,50 @@
+{"type": "session-owner"}
+{"type": "api-request-route"}
+{"type": "queue-operation"}
+{"type": "queue-operation"}
+{"type": "user", "uuid": "c2e6f1b9-07d4-48a9-b688-44f6b12aa38d", "parentUuid": null, "isSidechain": false, "sessionId": "8163df10-3c31-4b8e-b12e-71d0758f6196", "timestamp": "2026-12-19T04:56:34.571Z", "message": {"role": "user", "content": [{"type": "text", "text": "Use the AskUserQuestion tool to ask me one question: which colour I prefer, with the options Red and Blue. Then tell me my answer in one sentence."}]}, "cwd": "/tmp/claude-code-fixture"}
+{"type": "attachment", "uuid": "2fc9c640-2503-4846-9daa-9575261f3fa8", "parentUuid": "c2e6f1b9-07d4-48a9-b688-44f6b12aa38d", "isSidechain": false, "attachment": {"type": "environment"}}
+{"type": "attachment", "uuid": "98557356-6bdd-48a3-937f-571832a83361", "parentUuid": "2fc9c640-2503-4846-9daa-9575261f3fa8", "isSidechain": false, "attachment": {"type": "model"}}
+{"type": "attachment", "uuid": "7edae152-47f6-47f5-9580-be2ff1204c87", "parentUuid": "98557356-6bdd-48a3-937f-571832a83361", "isSidechain": false, "attachment": {"type": "deferred_tools_delta"}}
+{"type": "attachment", "uuid": "43f74504-2006-4045-a84e-ab69f923d43e", "parentUuid": "7edae152-47f6-47f5-9580-be2ff1204c87", "isSidechain": false, "attachment": {"type": "agent_listing_delta"}}
+{"type": "attachment", "uuid": "1b057a24-dc5c-42bb-b305-0e158b7f1e7f", "parentUuid": "43f74504-2006-4045-a84e-ab69f923d43e", "isSidechain": false, "attachment": {"type": "skill_listing"}}
+{"type": "attachment", "uuid": "74552881-7ba8-40f5-97b5-e1099f9b454a", "parentUuid": "1b057a24-dc5c-42bb-b305-0e158b7f1e7f", "isSidechain": false, "attachment": {"type": "total_tokens_reminder"}}
+{"type": "data-flow-records"}
+{"type": "atis-latch"}
+{"type": "attachment", "uuid": "ab84b52b-3700-41d6-94cc-2fa5280db78a", "parentUuid": "74552881-7ba8-40f5-97b5-e1099f9b454a", "isSidechain": false, "attachment": {"type": "instructions"}}
+{"type": "attachment", "uuid": "4831510f-4b50-4bfe-b1a9-9745204ee74d", "parentUuid": "ab84b52b-3700-41d6-94cc-2fa5280db78a", "isSidechain": false, "attachment": {"type": "session_context"}}
+{"type": "attachment", "uuid": "f02e7917-60ac-4f2b-875d-1a6c24763e06", "parentUuid": "4831510f-4b50-4bfe-b1a9-9745204ee74d", "isSidechain": false, "attachment": {"type": "date"}}
+{"type": "attachment", "uuid": "8d224935-a0fd-4bb8-a59b-6f1c1227829c", "parentUuid": "f02e7917-60ac-4f2b-875d-1a6c24763e06", "isSidechain": false, "attachment": {"type": "credential_org"}}
+{"type": "attachment", "uuid": "bc3774b2-a9b4-4863-957f-504b30b536d4", "parentUuid": "8d224935-a0fd-4bb8-a59b-6f1c1227829c", "isSidechain": false, "attachment": {"type": "remote_session_change"}}
+{"type": "attachment", "uuid": "a592ccc7-eb77-4349-b091-69ef350623ff", "parentUuid": "bc3774b2-a9b4-4863-957f-504b30b536d4", "isSidechain": false, "attachment": {"type": "prompt_snapshot"}}
+{"type": "last-prompt"}
+{"type": "session-owner"}
+{"type": "atis-latch"}
+{"type": "api-request-route"}
+{"type": "api-request-shape"}
+{"type": "api-request-blob"}
+{"type": "api-request-blob"}
+{"type": "api-request"}
+{"type": "last-prompt"}
+{"type": "session-owner"}
+{"type": "atis-latch"}
+{"type": "api-request-route"}
+{"type": "tools-used"}
+{"type": "data-flow-records"}
+{"type": "assistant", "uuid": "39e59117-2576-43c4-b589-28bdef405f98", "parentUuid": "a592ccc7-eb77-4349-b091-69ef350623ff", "isSidechain": false, "sessionId": "8163df10-3c31-4b8e-b12e-71d0758f6196", "timestamp": "2026-12-19T04:56:36.004Z", "message": {"model": "claude-haiku-5-5", "id": "msg_011CiAVQDR5j3XQE6mmquw7v", "type": "message", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01P2QkzfNaK1XAgw2WN83yvD", "name": "AskUserQuestion", "input": {"questions": [{"question": "Which colour do you prefer?", "header": "Colour", "multiSelect": false, "options": [{"label": "Red", "description": "Choose red as your preferred colour."}, {"label": "Blue", "description": "Choose blue as your preferred colour."}]}]}, "caller": {"type": "direct"}}]}, "cwd": "/tmp/claude-code-fixture"}
+{"type": "user", "uuid": "c8a3a998-bb8a-40a6-b3b2-52e666b17040", "parentUuid": "39e59117-2576-43c4-b589-28bdef405f98", "isSidechain": false, "sessionId": "8163df10-3c31-4b8e-b12e-71d0758f6196", "timestamp": "2026-12-19T04:56:36.017Z", "message": {"role": "user", "content": [{"type": "tool_result", "content": "Your questions have been answered: \"Which colour do you prefer?\"=\"Blue\". You can now continue with these answers in mind.", "tool_use_id": "toolu_01P2QkzfNaK1XAgw2WN83yvD"}]}, "toolUseResult": {"questions": [{"question": "Which colour do you prefer?", "header": "Colour", "options": [{"label": "Red", "description": "Choose red as your preferred colour."}, {"label": "Blue", "description": "Choose blue as your preferred colour."}], "multiSelect": false}], "answers": {"Which colour do you prefer?": "Blue"}}, "cwd": "/tmp/claude-code-fixture"}
+{"type": "attachment", "uuid": "8c0810f5-4f47-4cd1-8091-87a63da15efc", "parentUuid": "c8a3a998-bb8a-40a6-b3b2-52e666b17040", "isSidechain": false, "attachment": {"type": "prompt_snapshot"}}
+{"type": "attachment", "uuid": "597404c8-5bab-4539-9bd6-0b96bebf9b92", "parentUuid": "8c0810f5-4f47-4cd1-8091-87a63da15efc", "isSidechain": false, "attachment": {"type": "deferred_tools_delta"}}
+{"type": "attachment", "uuid": "70fefd3a-fa76-4c8f-849a-5d545a2c6fc6", "parentUuid": "597404c8-5bab-4539-9bd6-0b96bebf9b92", "isSidechain": false, "attachment": {"type": "mcp_instructions_delta"}}
+{"type": "attachment", "uuid": "9e6c2092-10e5-4057-bb7d-9be9f69097a8", "parentUuid": "70fefd3a-fa76-4c8f-849a-5d545a2c6fc6", "isSidechain": false, "attachment": {"type": "total_tokens_reminder"}}
+{"type": "api-request-blob"}
+{"type": "api-request"}
+{"type": "last-prompt"}
+{"type": "session-owner"}
+{"type": "atis-latch"}
+{"type": "api-request-route"}
+{"type": "data-flow-records"}
+{"type": "assistant", "uuid": "24598939-6f9d-48fb-83fc-b291df773595", "parentUuid": "9e6c2092-10e5-4057-bb7d-9be9f69097a8", "isSidechain": false, "sessionId": "8163df10-3c31-4b8e-b12e-71d0758f6196", "timestamp": "2026-12-19T04:56:36.743Z", "message": {"model": "claude-haiku-5-5", "id": "msg_011CiAVQHpVwex4t4tLPTCuh", "type": "message", "role": "assistant", "content": [{"type": "text", "text": "Blue. You told me you prefer blue."}]}, "cwd": "/tmp/claude-code-fixture"}
+{"type": "last-prompt"}
+{"type": "api-request-route"}
+{"type": "cost-state"}

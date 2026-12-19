@@ -1887,13 +1887,13 @@ final class ChatSessionTests: XCTestCase {
       .init(id: "id-0", role: .user, parts: [.text(.init(id: "u-text", text: "Hello, world!", state: .done))]),
       .init(id: "id-1", role: .assistant, parts: [
         .stepStart,
-        .text(.init(id: "text-1", text: "Hello", state: .streaming)),
+        .text(.init(id: "text-1", text: "Hello", state: .done)),
       ]),
     ])
 
     XCTAssertEqual(event.message, .init(id: "id-1", role: .assistant, parts: [
       .stepStart,
-      .text(.init(id: "text-1", text: "Hello", state: .streaming)),
+      .text(.init(id: "text-1", text: "Hello", state: .done)),
     ]))
 
     let status = await session.status
@@ -2036,20 +2036,22 @@ final class ChatSessionTests: XCTestCase {
       .init(id: "id-0", role: .user, parts: [.text(.init(id: "u-text", text: "Hello, world!", state: .done))]),
       .init(id: "id-1", role: .assistant, parts: [
         .stepStart,
-        .text(.init(id: "text-1", text: "Hello", state: .streaming)),
+        .text(.init(id: "text-1", text: "Hello", state: .done)),
       ]),
     ])
 
     XCTAssertEqual(event.message, .init(id: "id-1", role: .assistant, parts: [
       .stepStart,
-      .text(.init(id: "text-1", text: "Hello", state: .streaming)),
+      .text(.init(id: "text-1", text: "Hello", state: .done)),
     ]))
 
     let wasCancelled = await termination.snapshotWasCancelled()
     XCTAssertEqual(wasCancelled, true)
 
+    // The update that finishes the stopped text races the collector, which stops once `onFinish` fires, so it may
+    // or may not be recorded; the finish event above already shows the text finished where it stopped.
     let historySnapshot = await history.snapshot()
-    XCTAssertEqual(historySnapshot, [
+    XCTAssertEqual(Array(historySnapshot.prefix(4)), [
       [],
       [
         .init(id: "id-0", role: .user, parts: [.text(.init(id: "u-text", text: "Hello, world!", state: .done))]),
@@ -2069,6 +2071,64 @@ final class ChatSessionTests: XCTestCase {
         ]),
       ],
     ])
+    XCTAssertLessThanOrEqual(historySnapshot.count, 5)
+    if historySnapshot.count == 5 {
+      XCTAssertEqual(historySnapshot[4], event.messages)
+    }
+  }
+
+  func testStop_whileReasoning_finishesTheReasoningPart() async throws {
+    let ids = IDGenerator()
+    let finishCapture = FinishCapture()
+
+    let session = ChatSession(.init(
+      id: "123",
+      requestStream: { _, _, _, _, _, cancellationToken in
+        AsyncThrowingStream(AIUIMessageStreamPart.self) { continuation in
+          Task {
+            await cancellationToken?.onCancel {
+              continuation.yield(.abort)
+              continuation.finish()
+            }
+          }
+
+          Task {
+            continuation.yield(.start())
+            continuation.yield(.startStep)
+            continuation.yield(.reasoningStart(id: "reasoning-1"))
+            continuation.yield(.reasoningDelta(id: "reasoning-1", delta: "Weighing the cut"))
+          }
+        }
+      },
+      onFinish: { event in await finishCapture.set(event) },
+      generateID: { ids.nextID() },
+      smoothing: .disabled
+    ))
+
+    let sendTask = Task {
+      await session.send(.init(role: .user, parts: [.text(.init(id: "u-text", text: "Trim it", state: .done))]))
+    }
+    defer { sendTask.cancel() }
+
+    try await waitUntil {
+      let messages = await session.messages
+      guard messages.count == 2 else { return false }
+      return messages[1].parts.contains { part in
+        guard case let .reasoning(reasoning) = part else { return false }
+        return reasoning.text == "Weighing the cut"
+      }
+    }
+
+    await session.stop()
+    try await waitUntil { (await finishCapture.snapshot()) != nil }
+
+    let messages = await session.messages
+    XCTAssertEqual(messages[1].parts, [
+      .stepStart,
+      .reasoning(.init(id: "reasoning-1", text: "Weighing the cut", state: .done)),
+    ])
+    let status = await session.status
+    XCTAssertEqual(status, .ready)
   }
 
   func testSendReplaceUserMessage_replacesAndPrunesAndSubmitsWithMessageID() async throws {

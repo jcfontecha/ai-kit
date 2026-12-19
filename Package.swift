@@ -18,6 +18,8 @@ let package = Package(
     .library(name: "AIKitFal", targets: ["AIKitFal"]),
     .library(name: "AIKitApple", targets: ["AIKitApple"]),
     .library(name: "AIKitMCP", targets: ["AIKitMCP"]),
+    // macOS only: drives the user's own installed `claude` command.
+    .library(name: "AIKitClaudeCode", targets: ["AIKitClaudeCode"]),
     .library(name: "AIKitMacro", targets: ["AIKitMacro"]),
     .executable(name: "aikit-codegen", targets: ["AIKitCodegen"]),
   ],
@@ -68,6 +70,10 @@ let package = Package(
     ),
     .target(
       name: "AIKitMCP",
+      dependencies: ["AIKit", "AIKitProviders"]
+    ),
+    .target(
+      name: "AIKitClaudeCode",
       dependencies: ["AIKit", "AIKitProviders"]
     ),
     // Internal test utilities (not shipped as a product).
@@ -130,6 +136,11 @@ let package = Package(
     .testTarget(
       name: "AIKitMCPTests",
       dependencies: ["AIKitMCP", "AIKit", "AIKitProviders", "AIKitTestKit"]
+    ),
+    .testTarget(
+      name: "AIKitClaudeCodeTests",
+      dependencies: ["AIKitClaudeCode", "AIKit", "AIKitProviders"],
+      resources: [.copy("Fixtures")]
     ),
     .testTarget(
       name: "AIKitMacroTests",
