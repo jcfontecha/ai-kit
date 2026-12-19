@@ -9,6 +9,7 @@ import Observation
 @Observable
 final class ConversationScroller {
   @ObservationIgnored var core: ConversationScrollerCore
+  @ObservationIgnored private var rowResizeTask: Task<Void, Never>?
 
   private(set) var spacerHeight: CGFloat = 0
   private(set) var isAtEnd: Bool = true
@@ -71,6 +72,19 @@ final class ConversationScroller {
   func userScrollIntent() {
     core.userScrollIntent()
     syncMirrors()
+  }
+
+  func rowResizeBegan() {
+    core.rowResizeBegan()
+    syncMirrors()
+    // A disclosure's reveal runs about a quarter of a second.
+    rowResizeTask?.cancel()
+    rowResizeTask = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(350))
+      guard Task.isCancelled == false, let self else { return }
+      self.core.rowResizeSettled()
+      self.syncMirrors()
+    }
   }
 
   func anchorRowFrame(viewportTop: CGFloat) -> ConversationScrollCommand? {

@@ -134,6 +134,9 @@ public struct Conversation<MessageView: View>: View {
           .padding(theme.spacing.contentPadding)
           .frame(maxWidth: conversationColumnWidth)
           .frame(maxWidth: .infinity)
+          // Opening a row by hand releases the bottom: the size-change anchor turns to the top, so the
+          // row grows down from the header that was clicked rather than pushing it up out of reach.
+          .environment(\.conversationWillResizeRow, ConversationWillResizeRowAction(scroller: scroller))
 
           Color.clear
             .frame(height: 1)

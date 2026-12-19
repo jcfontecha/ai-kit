@@ -18,6 +18,7 @@ public struct ReasoningDisclosure<Content: View>: View {
 
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.conversationWillResizeRow) private var willResizeRow
 
   @State private var isOpenState: Bool
   @State private var durationState: Int?
@@ -137,7 +138,10 @@ public struct ReasoningDisclosure<Content: View>: View {
   private var isExpandedBinding: Binding<Bool> {
     Binding(
       get: { resolvedIsOpen },
-      set: { setOpen($0) }
+      set: { open in
+        willResizeRow()
+        setOpen(open)
+      }
     )
   }
 

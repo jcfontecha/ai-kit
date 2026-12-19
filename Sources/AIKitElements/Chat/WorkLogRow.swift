@@ -29,6 +29,7 @@ struct WorkLogRow<DetailContent: View>: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.assistantMessageToolIconResolver) private var iconResolver
   @Environment(\.chatTheme) private var chatTheme
+  @Environment(\.conversationWillResizeRow) private var willResizeRow
 
   @State private var displayedHeader: HeaderSnapshot
 
@@ -108,6 +109,7 @@ struct WorkLogRow<DetailContent: View>: View {
       get: { isExpanded },
       set: { newValue in
         guard newValue != isExpanded else { return }
+        willResizeRow()
         onToggle?()
       }
     )
@@ -311,10 +313,17 @@ struct TurnWorkFoldView<Content: View>: View {
   let label: String
   @ViewBuilder let content: () -> Content
 
+  @Environment(\.conversationWillResizeRow) private var willResizeRow
   @State private var isExpanded = false
 
   var body: some View {
-    DisclosureGroup(isExpanded: $isExpanded) {
+    DisclosureGroup(isExpanded: Binding(
+      get: { isExpanded },
+      set: { expanded in
+        willResizeRow()
+        isExpanded = expanded
+      }
+    )) {
       content()
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 10)
@@ -333,22 +342,32 @@ private struct FlatWorkDisclosureStyle: DisclosureGroupStyle {
   let inlineChevron: Bool
   var showsHeaderDivider: Bool = false
 
+  func makeBody(configuration: Configuration) -> some View {
+    FlatWorkDisclosure(
+      configuration: configuration,
+      inlineChevron: inlineChevron,
+      showsHeaderDivider: showsHeaderDivider
+    )
+  }
+}
+
+private struct FlatWorkDisclosure: View {
+  let configuration: DisclosureGroupStyleConfiguration
+  let inlineChevron: Bool
+  let showsHeaderDivider: Bool
+
   @Environment(\.displayScale) private var displayScale
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  #if os(macOS)
+  @State private var isHovered = false
+  #endif
 
-  func makeBody(configuration: Configuration) -> some View {
+  var body: some View {
     let hairline = max(1 / max(displayScale, 1), 0.5)
 
     VStack(alignment: .leading, spacing: 0) {
       Button {
-        // Keep the disclosure toggle transaction un-animated at the outer VStack level so
-        // UIHostingController cells never apply a center-origin ±ΔH/2 position tween to the
-        // header; the reveal height, opacity, and chevron animate explicitly below.
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-          configuration.isExpanded.toggle()
-        }
+        setExpanded(configuration.isExpanded == false)
       } label: {
         HStack(spacing: inlineChevron ? 5 : 6) {
           configuration.label
@@ -357,7 +376,7 @@ private struct FlatWorkDisclosureStyle: DisclosureGroupStyle {
           }
           Image(systemName: "chevron.right")
             .font(.system(size: inlineChevron ? 12 : 11, weight: .semibold))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(chevronStyle)
             .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
             .animation(reduceMotion ? .none : .smooth(duration: 0.22), value: configuration.isExpanded)
             .accessibilityHidden(true)
@@ -370,6 +389,21 @@ private struct FlatWorkDisclosureStyle: DisclosureGroupStyle {
       }
       .buttonStyle(.plain)
       .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+      #if os(macOS)
+      // The pointer over a header brings its chevron forward; with the header focused, the arrow keys
+      // open and close it as they do a row of an outline.
+      .onHover { isHovered = $0 }
+      .onKeyPress(.rightArrow) {
+        guard configuration.isExpanded == false else { return .ignored }
+        setExpanded(true)
+        return .handled
+      }
+      .onKeyPress(.leftArrow) {
+        guard configuration.isExpanded else { return .ignored }
+        setExpanded(false)
+        return .handled
+      }
+      #endif
 
       if showsHeaderDivider {
         Rectangle()
@@ -381,6 +415,25 @@ private struct FlatWorkDisclosureStyle: DisclosureGroupStyle {
       SmoothDisclosureReveal(isExpanded: configuration.isExpanded) {
         configuration.content
       }
+    }
+  }
+
+  private var chevronStyle: HierarchicalShapeStyle {
+    #if os(macOS)
+    isHovered ? .secondary : .tertiary
+    #else
+    .tertiary
+    #endif
+  }
+
+  private func setExpanded(_ expanded: Bool) {
+    // Keep the disclosure toggle transaction un-animated at the outer VStack level so
+    // UIHostingController cells never apply a center-origin ±ΔH/2 position tween to the
+    // header; the reveal height, opacity, and chevron animate explicitly below.
+    var transaction = Transaction()
+    transaction.disablesAnimations = true
+    withTransaction(transaction) {
+      configuration.isExpanded = expanded
     }
   }
 }

@@ -20,6 +20,7 @@ struct ToolGroupPartView: View {
 
   @Environment(\.assistantMessageToolSummaryProvider) private var summaryProvider
   @Environment(\.assistantMessageWorkGroupSummaryProvider) private var groupSummaryProvider
+  @Environment(\.conversationWillResizeRow) private var willResizeRow
 
   @State private var isExpanded = false
   @State private var showTopFade = false
@@ -38,7 +39,13 @@ struct ToolGroupPartView: View {
   var body: some View {
     if let header {
       let resolvedStrings = toolStatusStrings[tools.first?.toolName ?? ""] ?? defaultStatusStrings
-      DisclosureGroup(isExpanded: $isExpanded) {
+      DisclosureGroup(isExpanded: Binding(
+        get: { isExpanded },
+        set: { expanded in
+          willResizeRow()
+          isExpanded = expanded
+        }
+      )) {
         expandedChildren
           .padding(.top, 8)
       } label: {
@@ -93,7 +100,7 @@ struct ToolGroupPartView: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
 
-    if items.count > maxUnscrolledRows {
+    if scrollsExpandedRows {
       ScrollView(.vertical, showsIndicators: true) {
         listContent
           .padding(.vertical, 2)
@@ -125,6 +132,16 @@ struct ToolGroupPartView: View {
     } else {
       listContent
     }
+  }
+
+  /// A long run scrolls inside a capped frame on iOS. On macOS it opens to its full height: the conversation
+  /// already scrolls, and a scroll view inside it would take the wheel and trap the rows' details in 264 pt.
+  private var scrollsExpandedRows: Bool {
+    #if os(macOS)
+    false
+    #else
+    items.count > maxUnscrolledRows
+    #endif
   }
 
   private struct LiveHeader {

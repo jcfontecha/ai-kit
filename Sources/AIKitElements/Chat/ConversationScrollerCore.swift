@@ -95,6 +95,12 @@ struct ConversationScrollerCore {
   // as the reply streams so the turn holds still and the spacer shrinks 1:1.
   private(set) var anchoredTargetOffset: CGFloat?
 
+  // Set when a row was opened or closed by hand: follow stays released until the
+  // row has settled or the reader scrolls. Being at the end is not enough, because
+  // the row's own growth starts from the end and would re-arm follow on its first
+  // frame.
+  private(set) var holdsUntilScroll = false
+
   init(usesSynchronousLayout: Bool = false) {
     self.usesSynchronousLayout = usesSynchronousLayout
   }
@@ -141,6 +147,7 @@ struct ConversationScrollerCore {
     anchoredRowID = nil
     anchoredTargetOffset = nil
     spacerHeight = 0
+    holdsUntilScroll = false
     mode = .followingBottom
     guard rows.isEmpty == false else { return nil }
     return .toEnd(animated: false)
@@ -305,7 +312,10 @@ struct ConversationScrollerCore {
     // flick starting within 8pt of the end is never pulled back to the bottom
     // on the first deceleration frame.
     if mode == .freeScrolling {
-      if usesSynchronousLayout == false, canRearmFollow {
+      if holdsUntilScroll, offsetChanged, layoutChanged == false {
+        holdsUntilScroll = false
+      }
+      if usesSynchronousLayout == false, holdsUntilScroll == false, canRearmFollow {
         rearmFollow()
       } else if isAtEnd == false, visibleCount <= knownRowIDs.count,
                 visibleCount < totalDisplayCount,
@@ -365,7 +375,27 @@ struct ConversationScrollerCore {
     }
   }
 
+  // A row opened or closed by hand. Releases follow (and an anchored turn) so the
+  // row grows below its header instead of pushing the header up, and holds the
+  // release until the reader scrolls.
+  mutating func rowResizeBegan() {
+    userScrollIntent()
+    holdsUntilScroll = true
+  }
+
+  // The row opened or closed by hand has finished animating. If the end is still in
+  // view (the row fit), follow resumes; if the row pushed the end below the fold,
+  // the reader stays where they are.
+  mutating func rowResizeSettled() {
+    guard holdsUntilScroll else { return }
+    holdsUntilScroll = false
+    if mode == .freeScrolling, canRearmFollow {
+      rearmFollow()
+    }
+  }
+
   mutating func scrollToEndRequested() -> ConversationScrollCommand {
+    holdsUntilScroll = false
     spacerHeight = 0
     anchoredRowID = nil
     anchoredTargetOffset = nil
@@ -376,6 +406,7 @@ struct ConversationScrollerCore {
   mutating func handleScrollPhase(_ phase: ConversationScrollPhase) -> ConversationScrollCommand? {
     switch phase {
     case .interacting:
+      holdsUntilScroll = false
       userScrollIntent()
       return nil
     case .idle:
@@ -389,7 +420,7 @@ struct ConversationScrollerCore {
         }
         return .toEnd(animated: true)
       }
-      if mode == .freeScrolling, canRearmFollow {
+      if mode == .freeScrolling, holdsUntilScroll == false, canRearmFollow {
         rearmFollow()
       }
       return nil
@@ -456,6 +487,7 @@ struct ConversationScrollerCore {
     rowGap: CGFloat,
     bottomContentPadding: CGFloat
   ) -> ConversationScrollCommand {
+    holdsUntilScroll = false
     if usesSynchronousLayout {
       anchoredRowID = id
       anchoredTargetOffset = nil

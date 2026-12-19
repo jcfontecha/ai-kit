@@ -314,8 +314,12 @@ struct PromptInputQuestionPanel: View {
         .padding(.horizontal, optionInset)
 
       VStack(spacing: 2) {
-        ForEach(question.options, id: \.label) { option in
+        ForEach(Array(question.options.enumerated()), id: \.element.label) { index, option in
           optionRow(option)
+            #if os(macOS)
+            // Command-1 through Command-9 pick an option without leaving the text field.
+            .modifier(OptionKeyboardShortcut(number: index + 1))
+            #endif
         }
       }
     }
@@ -388,6 +392,22 @@ struct PromptInputQuestionPanel: View {
     return isSelected ? "checkmark.circle.fill" : "circle"
   }
 }
+
+#if os(macOS)
+private struct OptionKeyboardShortcut: ViewModifier {
+  let number: Int
+
+  func body(content: Content) -> some View {
+    if number <= 9, let digit = String(number).first {
+      content
+        .keyboardShortcut(KeyEquivalent(digit), modifiers: .command)
+        .help("⌘\(number)")
+    } else {
+      content
+    }
+  }
+}
+#endif
 
 private struct PromptInputQuestionOptionStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
