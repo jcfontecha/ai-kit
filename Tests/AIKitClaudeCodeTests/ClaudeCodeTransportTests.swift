@@ -370,6 +370,31 @@ final class ClaudeCodeTransportTests: XCTestCase {
     XCTAssertEqual(connection.written.filter { $0["type"] == .string("user") }.count, 1)
   }
 
+  func testStoppingWhileTheProcessStartsLeavesTheChatUsable() async throws {
+    let connection = try FakeConnection(fixtures: ["text"])
+    let (started, start) = AsyncStream.makeStream(of: Void.self)
+    let (gates, gate) = AsyncStream.makeStream(of: Void.self)
+    let transport = ClaudeCodeTransport(sessionID: "s") { _, _ in
+      start.yield()
+      for await _ in gates { break }
+      return connection
+    }
+    let first = options("Count slowly")
+    let sending = Task { try await transport.sendMessages(first) }
+    for await _ in started { break }
+    // ChatStore.stop() before the first message reached Claude Code: a new message replaces it.
+    let second = options("Reply with exactly: Hello from the fixture.")
+    let replacing = Task { try await transport.sendMessages(second) }
+    try await Task.sleep(for: .milliseconds(20))
+    gate.yield()
+    _ = try await sending.value
+    let parts = try await read(replacing.value)
+    XCTAssertEqual(text(parts), "Hello from the fixture.")
+    let sent = connection.written.filter { $0["type"] == .string("user") }
+    XCTAssertEqual(sent.count, 1)
+    XCTAssertFalse(connection.written.contains { $0["request"]?["subtype"] == .string("interrupt") })
+  }
+
   func testAPromptWithNoTurnIsDenied() async throws {
     let (transport, connection) = try transport("text")
     _ = try await read(transport.sendMessages(options()))

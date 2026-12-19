@@ -42,6 +42,8 @@ public actor ClaudeCodeTransport: ChatTransport {
   /// The session exists for Claude Code, so a new process continues it.
   private var resuming: Bool
   private var connection: (any Connection)?
+  /// The process being started, shared by every send that needs it meanwhile.
+  private var connecting: Task<any Connection, any Error>?
   /// Counts processes, so lines and ends from an earlier one are ignored.
   private var generation = 0
   private var translator = Translator()
@@ -234,16 +236,35 @@ public actor ClaudeCodeTransport: ChatTransport {
     if let connection { return connection }
     // A process that ended (a crash, a failed sign-in mid-turn, a stop it didn't honour) is
     // started again for the next message, continuing the session.
-    let connection = try await connect(sessionID, resuming)
-    if closed {
-      connection.terminate()
-      throw ClaudeCodeError.closed
+    let task: Task<any Connection, any Error>
+    if let connecting {
+      task = connecting
+    } else {
+      let (connect, sessionID, resuming) = (self.connect, self.sessionID, self.resuming)
+      task = Task { try await connect(sessionID, resuming) }
+      connecting = task
     }
-    if let existing = self.connection {
-      // Another send started one first.
-      connection.terminate()
-      return existing
+    let started: any Connection
+    do {
+      started = try await task.value
+    } catch {
+      if connecting == task { connecting = nil }
+      throw error
     }
+    if connecting == task {
+      connecting = nil
+      if closed {
+        started.terminate()
+      } else {
+        listen(to: started)
+      }
+    }
+    if closed { throw ClaudeCodeError.closed }
+    // A process that already ended has ended the turn too; writing to it does nothing.
+    return connection ?? started
+  }
+
+  private func listen(to connection: any Connection) {
     generation += 1
     let generation = self.generation
     self.connection = connection
@@ -259,7 +280,6 @@ public actor ClaudeCodeTransport: ChatTransport {
         await self?.ended(error, from: generation)
       }
     }
-    return connection
   }
 
   private func endProcess() {
