@@ -106,6 +106,10 @@ public final class ChatStore {
   /// Custom-transport remote chat. Use when the server speaks a wire format
   /// other than the AI SDK UI Message Stream protocol — implement `ChatTransport`
   /// and translate the server's events into `AIUIMessageStreamPart` parts.
+  ///
+  /// A transport that keeps its turn open while it waits for the user's tool answers (an agent
+  /// process asking mid-turn) receives them through `ChatTransport.addToolApprovalResponse` and
+  /// `addToolOutput`; pass `sendAutomaticallyWhen: nil` for it, so no answer starts a new request.
   public init(
     transport: any ChatTransport,
     configuration: RemoteConfiguration = .init(),
