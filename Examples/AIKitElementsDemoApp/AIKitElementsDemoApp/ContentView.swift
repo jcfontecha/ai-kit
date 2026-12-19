@@ -26,6 +26,15 @@ struct ContentView: View {
                         }
                     }
 
+                    NavigationLink(value: "demo/side-pane") {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Side Pane")
+                            Text("A coding agent's chat in a narrow, dark pane beside a viewer")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
                     NavigationLink(value: "demo/chat") {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Chat Demo")
@@ -114,6 +123,9 @@ struct ContentView: View {
                     CodingAssistantDemoView()
                         .navigationTitle("Coding Assistant")
                     #endif
+                } else if selection == "demo/side-pane" {
+                    SidePaneChatDemoView()
+                        .navigationTitle("Side Pane")
                 } else if selection == "demo/chat" {
                     #if os(iOS)
                     SimpleChatDemoView()
