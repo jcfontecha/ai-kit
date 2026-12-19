@@ -95,7 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On macOS tool rows, work groups and a turn's `Worked for …` fold brighten their chevron on hover, and
   Right Arrow and Left Arrow open and close them when focused.
 - On macOS `ApprovalBanner` answers from the keyboard: Command-Return approves and Command-Period
-  rejects. A question's options take Command-1 through Command-9. Each control's tooltip names its key.
+  rejects. Each button's tooltip names its key.
 
 ### Removed
 
