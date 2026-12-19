@@ -9,7 +9,8 @@ struct SidePaneChatDemoView: View {
   @State private var messages: [ChatMessage] = SidePaneFixture.transcript()
   @State private var status: ChatStatus = .ready
   @State private var composerText = ""
-  @State private var paneWidth: CGFloat = 360
+  /// Also settable at launch: `-SidePaneWidth 520`.
+  @AppStorage("SidePaneWidth") private var paneWidth: Double = 360
   @State private var questionRequest: AskUserQuestionRequest?
   @State private var turnTask: Task<Void, Never>?
   /// The streaming turn waits here for the approval it asked for.
@@ -25,9 +26,9 @@ struct SidePaneChatDemoView: View {
     .toolbar {
       ToolbarItemGroup(placement: .automatic) {
         Picker("Pane width", selection: $paneWidth) {
-          Text("360").tag(CGFloat(360))
-          Text("520").tag(CGFloat(520))
-          Text("900").tag(CGFloat(900))
+          Text("360").tag(360.0)
+          Text("520").tag(520.0)
+          Text("900").tag(900.0)
         }
         .pickerStyle(.segmented)
 
@@ -63,7 +64,6 @@ struct SidePaneChatDemoView: View {
   private var chat: some View {
     Conversation(messages: messages, status: status)
       .chatTheme(.codingAssistant)
-      .conversationAnchorsNewUserMessagesToTop(true)
       .assistantMessageOnToolApprovalResponse { approvalID, approved, reason in
         resolveApproval(approvalID: approvalID, approved: approved, reason: reason)
       }
@@ -317,6 +317,19 @@ private enum SidePaneFixture {
   ```swift
   let padding = 0.12 // seconds of room tone kept on each side of a cut, so a breath never clips mid-sound
   ```
+
+  ### What changed
+
+  - `SilenceDetector` reads its threshold from the project's audio settings instead of a constant, so a noisy room can raise it.
+  - `ClipTrimmer` merges cuts closer than 200 ms into one, which stops the stutter you heard in take 2 around 1:14.
+  - `CutListWriter` writes the trimmed segments back to `cut-list.vml`, so the timeline and the cut list agree after an undo.
+  - `TimelineView` redraws only the clips whose segments changed.
+
+  ### Worth a listen
+
+  Take 2 has two places where the speaker pauses mid-thought on purpose, at 2:31 and 4:02. The detector cut both. If you want them back, drag the clip edges out in the timeline; the cut list follows.
+
+  The full test suite passed, and the branch is pushed for review.
   """
 
   static func exportQuestions() -> AskUserQuestionRequest {

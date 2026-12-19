@@ -11,7 +11,8 @@ import SwiftUI
 struct ContentView: View {
     @AppStorage(AppSettings.attachmentsShowThroughGlassKey) private var attachmentsShowThroughGlass = false
     @State private var query: String = ""
-    @State private var selection: ComponentID?
+    /// Settable at launch to open on one demo: `-DemoSelection demo/side-pane`.
+    @State private var selection: ComponentID? = UserDefaults.standard.string(forKey: "DemoSelection")
 
     var body: some View {
         NavigationSplitView {
