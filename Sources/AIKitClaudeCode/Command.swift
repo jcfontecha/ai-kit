@@ -45,11 +45,11 @@ struct Command {
     let out = PipeReader(stdout.fileHandleForReading)
     let err = PipeReader(stderr.fileHandleForReading)
 
-    let timedOut = Mutex(false)
+    let timedOut = Flag()
     let late = timeout.map { timeout in
       Task {
         try await Task.sleep(for: timeout)
-        timedOut.withLock { $0 = true }
+        timedOut.raise()
         Self.end(process)
       }
     }
@@ -66,7 +66,7 @@ struct Command {
         out.stop()
         err.stop()
       }
-      let output = Output(status: status, stdout: await outData, stderr: await errData, timedOut: timedOut.withLock { $0 })
+      let output = Output(status: status, stdout: await outData, stderr: await errData, timedOut: timedOut.isRaised)
       stop.cancel()
       out.stop()
       err.stop()
@@ -74,6 +74,13 @@ struct Command {
     } onCancel: {
       Self.end(process)
     }
+  }
+
+  /// Set once, read from another task. A class, so the timeout task can hold it.
+  private final class Flag: Sendable {
+    private let value = Mutex(false)
+    func raise() { value.withLock { $0 = true } }
+    var isRaised: Bool { value.withLock { $0 } }
   }
 
   /// SIGTERM to the process's group (Foundation starts it as the leader of its own).

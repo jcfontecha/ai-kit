@@ -26,6 +26,9 @@ final class ProcessConnection: Connection {
 
   /// How long the process has to end after SIGTERM before its process group gets SIGKILL.
   static let killGrace: Duration = .seconds(3)
+  /// How long stdout is still read after the process ends. Something it started may hold the pipe
+  /// open; its exit must still arrive.
+  static let drainAfterExit: Duration = .seconds(1)
 
   /// Shared with the tasks that read the pipes.
   private final class Shared: Sendable {
@@ -56,9 +59,11 @@ final class ProcessConnection: Connection {
     _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
 
     let (ends, ended) = AsyncStream.makeStream(of: Int32.self)
+    let (exits, exited) = AsyncStream.makeStream(of: Void.self)
     process.terminationHandler = { finished in
       ended.yield(finished.terminationStatus)
       ended.finish()
+      exited.finish()
     }
 
     let (lines, continuation) = AsyncThrowingStream.makeStream(of: String.self)
@@ -70,6 +75,15 @@ final class ProcessConnection: Connection {
     // The reading ends are this side's own copies, closed when reading stops.
     self.stdout = PipeReader(output.fileHandleForReading)
     self.stderr = PipeReader(errors.fileHandleForReading)
+
+    let stdoutReader = self.stdout
+    let stderrReader = self.stderr
+    Task.detached {
+      for await _ in exits {}
+      try? await Task.sleep(for: Self.drainAfterExit)
+      stdoutReader.stop()
+      stderrReader.stop()
+    }
 
     let state = self.state
     let stderrLines = Self.lines(stderr.chunks)
@@ -136,14 +150,14 @@ final class ProcessConnection: Connection {
     let stdin = self.stdin
     writes.async { try? stdin.close() }
     // The process leads its own process group (Foundation starts it so): signal the group, so
-    // what it started ends with it.
+    // what it started ends with it. The group can outlive its leader (a tool that ignores
+    // SIGTERM), so it gets SIGKILL after the grace period whether or not the leader is still there.
     let group = process.processIdentifier
-    if process.isRunning {
+    if group > 0 {
       kill(-group, SIGTERM)
-      let process = self.process
       Task.detached {
         try? await Task.sleep(for: Self.killGrace)
-        if process.isRunning { kill(-group, SIGKILL) }
+        if kill(-group, 0) == 0 { kill(-group, SIGKILL) }
       }
     }
     // Something that left the group may still hold stdout open; the chat is over now.

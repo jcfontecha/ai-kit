@@ -58,6 +58,41 @@ final class ProcessConnectionTests: XCTestCase {
     XCTAssertNotEqual(kill(pid, 0), 0, "the process group outlived terminate()")
   }
 
+  func testTheExitArrivesWhileSomethingItStartedHoldsStdout() async throws {
+    let clock = ContinuousClock()
+    // The background sleep keeps stdout open after its shell has exited.
+    let connection = try shell("sleep 30 & echo $!; exit 4")
+    var lines = connection.lines.makeAsyncIterator()
+    let first = try await lines.next()
+    let pid = try XCTUnwrap(first.flatMap { Int32($0) })
+    defer { kill(pid, SIGKILL) }
+    let start = clock.now
+    do {
+      _ = try await lines.next()
+      XCTFail("no exit error")
+    } catch {
+      XCTAssertEqual(error as? ClaudeCodeError, .processExited(status: 4, message: ""))
+    }
+    XCTAssertLessThan(clock.now - start, .seconds(5))
+  }
+
+  func testTerminateKillsWhatIgnoresSIGTERMAfterTheLeaderHasGone() async throws {
+    // The background process ignores SIGTERM and says its pid only once it does; the leader,
+    // waiting, ends on SIGTERM.
+    let connection = try shell(#"sh -c "trap '' TERM; echo \$\$; exec sleep 30" & wait"#)
+    var lines = connection.lines.makeAsyncIterator()
+    let first = try await lines.next()
+    let pid = try XCTUnwrap(first.flatMap { Int32($0) })
+    defer { kill(pid, SIGKILL) }
+    connection.terminate()
+    try await Task.sleep(for: .milliseconds(500))
+    XCTAssertEqual(kill(pid, 0), 0, "it should still be there after SIGTERM")
+    let clock = ContinuousClock()
+    let deadline = clock.now + ProcessConnection.killGrace + .seconds(3)
+    while kill(pid, 0) == 0, clock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+    XCTAssertNotEqual(kill(pid, 0), 0, "a group member that ignores SIGTERM outlived terminate()")
+  }
+
   func testLinesSplitAcrossChunks() async {
     let (chunks, chunk) = AsyncStream.makeStream(of: Data.self)
     chunk.yield(Data("one\ntw".utf8))
