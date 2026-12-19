@@ -799,6 +799,10 @@ actor ChatSession {
       await fail(error)
     }
 
+    if closeStreamingParts() {
+      await emitUpdate()
+    }
+
     activeRequestTask = nil
     activeCancellationToken = nil
 
@@ -915,6 +919,10 @@ actor ChatSession {
       await fail(error)
     }
 
+    if closeStreamingParts() {
+      await emitUpdate()
+    }
+
     activeRequestTask = nil
     activeCancellationToken = nil
 
@@ -932,6 +940,28 @@ actor ChatSession {
     if isError == false && isAbort == false {
       await maybeAutoSubmit()
     }
+  }
+
+  /// Once a request has ended, nothing it started is still streaming. A stopped or failed turn leaves its open
+  /// text and reasoning finished where they stopped, so a reasoning row reads "Thought" rather than "Thinking".
+  private func closeStreamingParts() -> Bool {
+    guard let index = messages.indices.last, messages[index].role == .assistant else { return false }
+    var closed = false
+    for partIndex in messages[index].parts.indices {
+      switch messages[index].parts[partIndex] {
+      case .text(var part) where part.state == .streaming:
+        part.state = .done
+        messages[index].parts[partIndex] = .text(part)
+        closed = true
+      case .reasoning(var part) where part.state == .streaming:
+        part.state = .done
+        messages[index].parts[partIndex] = .reasoning(part)
+        closed = true
+      default:
+        break
+      }
+    }
+    return closed
   }
 
   private func latestToolPart(toolCallID: String) -> ChatToolPart? {

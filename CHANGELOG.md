@@ -125,6 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A turn that is stopped, disconnects or fails leaves its open text and reasoning finished where they stopped,
+  so a reasoning row reads "Thought" instead of "Thinking" after the turn has ended.
 - Pressing the composer lights its glass as one surface, instead of a second, rounder one inside it.
 - Tapping the composer to open it no longer ends in a flash. On iOS its glass now fades the press
   glow out; before, it held the glow while the composer rose, then dropped it in a single frame.
