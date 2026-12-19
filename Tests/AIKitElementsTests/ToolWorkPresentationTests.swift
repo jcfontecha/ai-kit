@@ -575,4 +575,11 @@ final class ToolWorkPresentationTests: XCTestCase {
       "Approve running “Bash”?"
     )
   }
+
+  func testApprovalCardKeepsTheLineBreaksOfAMultilineCommand() {
+    let command = "echo first # note\necho second"
+    let bash = claudeTool("Bash", .object(["command": .string(command)]), state: .approvalRequested(approvalID: "a1"))
+    XCTAssertEqual(ToolWorkPresentation.summarize(tool: bash).detail, "echo first # note echo second")
+    XCTAssertEqual(ToolWorkPresentation.approvalMessage(for: bash), "Approve running “\(command)”?")
+  }
 }

@@ -331,7 +331,10 @@ public enum ToolWorkPresentation {
     }
 
     let category = classify(toolName: tool.toolName)
-    guard category != .generic, let detail = extractDetail(from: tool, category: category) else { return named }
+    guard category != .generic, var detail = extractDetail(from: tool, category: category) else { return named }
+    // The row folds a command onto one line; the card keeps its line breaks, because a flattened
+    // `echo a # note⏎echo b` would show the second command as part of the comment.
+    if category == .command, let command = rawCommand(of: tool) { detail = ExtractedDetail(text: command, monospace: true, middleTruncate: false) }
     let verb: String
     switch category {
     case .read: verb = "reading"
@@ -766,6 +769,18 @@ public enum ToolWorkPresentation {
     }
 
     return nil
+  }
+
+  private static func rawCommand(of tool: ChatToolPart) -> String? {
+    switch tool.input ?? tool.rawInput {
+    case .string(let raw)?:
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      return trimmed.isEmpty ? nil : trimmed
+    case .object(let dict)?:
+      return firstString(in: dict, keys: ["command", "cmd", "CommandLine", "script"])
+    default:
+      return nil
+    }
   }
 
   private static func firstString(in dict: [String: JSONValue], keys: [String]) -> String? {
