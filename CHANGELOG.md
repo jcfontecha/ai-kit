@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ChatTransport.addToolApprovalResponse(_:)` and `addToolOutput(_:)`: a transport gets the
+  user's tool answers while its stream is still open. Both do nothing by default.
+- `AIKitClaudeCode` (macOS): `ClaudeCode` finds the user's own installed `claude`, reports its
+  sign-in and reads past sessions. `ClaudeCodeTransport` runs a `ChatStore` chat on that
+  Claude Code, with its permission prompts and questions answered in the app.
+  - `chat.stop()` always ends the turn. Prompts still waiting, or arriving after the stop, are
+    declined. A message that hadn't started is withdrawn from Claude Code's queue. If Claude Code
+    doesn't end the turn within 10 seconds, the process is ended and started again.
+  - When the `claude` process ends (a crash, a failed sign-in), the next message starts it again
+    with `--resume`.
+  - An answer to a question that isn't an object declines the question and the chat carries on.
+  - `ClaudeCode.locate()` looks for an executable `claude` on the login shell's `PATH`, then
+    where Claude Code's installers put it, so a shell alias doesn't stand in for one. Output from
+    something the login shell left running no longer stalls it.
+  - `close()` signals the whole process group (SIGTERM, then SIGKILL) and lets go of its pipes.
+  - Reloaded history shows a tool call that never got a result as failed, and keeps the
+    conversation from before a `/compact`.
+  - A subagent's tool call that asked permission is resolved when its result arrives.
+
 - `AIKitOpenAI` model implementations: Responses API and Chat Completions language
   models, embeddings, image generation (incl. multipart edits), transcription, and speech.
 - `dynamicTool(...)`: runtime-schema tools registered alongside statically-typed `ToolSpec`.
@@ -106,6 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A turn that is stopped, disconnects or fails leaves its open text and reasoning finished where they stopped,
+  so a reasoning row reads "Thought" instead of "Thinking" after the turn has ended.
 - Pressing the composer lights its glass as one surface, instead of a second, rounder one inside it.
 - Tapping the composer to open it no longer ends in a flash. On iOS its glass now fades the press
   glow out; before, it held the glow while the composer rose, then dropped it in a single frame.

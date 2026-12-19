@@ -41,6 +41,10 @@ chat.sendMessage("Hello!")
 
 See `Sources/AIKit/ChatStore.swift`.
 
+## Custom transports and live agents
+
+`ChatStore(transport:)` takes any `ChatTransport`. A transport that drives an agent process can keep one turn streaming while the agent waits for the user: `ChatTransport.addToolApprovalResponse(_:)` and `addToolOutput(_:)` hand it each answer as soon as the tool part holds it. Both do nothing by default, so request/response transports see answers in their next request as before. Create the store with `sendAutomaticallyWhen: nil` for a live transport. [Claude Code](../04-providers/04-claude-code.mdx) is one.
+
 ## Node server streaming
 
 If your backend runs Vercel AI SDK `streamText` and returns the UI message stream (SSE v1), see:

@@ -26,7 +26,14 @@ struct ChatSessionFinishEvent: Sendable {
   }
 }
 
+/// An answer to a tool call that ChatSession hands to its transport.
+enum ChatToolAnswer: Sendable {
+  case approval(ChatToolApprovalResponse)
+  case output(ChatToolOutput)
+}
+
 struct ChatSessionInit: Sendable {
+  typealias AnswerTool = @Sendable (_ answer: ChatToolAnswer) async throws -> Void
   typealias ValidateJSONValue = @Sendable (_ value: JSONValue) async throws -> Void
   typealias ReconnectToStream = @Sendable (
     _ chatID: String,
@@ -72,6 +79,10 @@ struct ChatSessionInit: Sendable {
   var requestStream: RequestStream?
   var reconnectToStream: ReconnectToStream?
 
+  /// Hands the user's tool answers to the transport (`ChatTransport.addToolApprovalResponse`
+  /// and `addToolOutput`), which may still be streaming the turn that asked.
+  var answerTool: AnswerTool?
+
   var onError: (@Sendable (_ error: Error) async -> Void)?
   var onFinish: (@Sendable (_ event: ChatSessionFinishEvent) async -> Void)?
 
@@ -100,6 +111,7 @@ struct ChatSessionInit: Sendable {
     convertDataPart: ChatDataPartConverter? = nil,
     requestStream: RequestStream? = nil,
     reconnectToStream: ReconnectToStream? = nil,
+    answerTool: AnswerTool? = nil,
     onError: (@Sendable (_ error: Error) async -> Void)? = nil,
     onFinish: (@Sendable (_ event: ChatSessionFinishEvent) async -> Void)? = nil,
     generateID: (@Sendable () -> String)? = nil,
@@ -123,6 +135,7 @@ struct ChatSessionInit: Sendable {
     self.convertDataPart = convertDataPart
     self.requestStream = requestStream
     self.reconnectToStream = reconnectToStream
+    self.answerTool = answerTool
     self.onError = onError
     self.onFinish = onFinish
     self.generateID = generateID
@@ -228,6 +241,7 @@ struct ChatSessionInit: Sendable {
       validateDataParts: validateDataParts,
       requestStream: transport.makeRequestStream(),
       reconnectToStream: transport.makeReconnectToStream(),
+      answerTool: transport.makeAnswerTool(),
       onError: onError,
       onFinish: onFinish,
       generateID: generateID,
@@ -262,6 +276,7 @@ actor ChatSession {
   private var convertDataPart: ChatDataPartConverter?
   private var requestStream: ChatSessionInit.RequestStream?
   private var reconnectToStream: ChatSessionInit.ReconnectToStream?
+  private var answerTool: ChatSessionInit.AnswerTool?
   private var onError: (@Sendable (_ error: Error) async -> Void)?
   private var onFinish: (@Sendable (_ event: ChatSessionFinishEvent) async -> Void)?
   private var generateID: (@Sendable () -> String)?
@@ -323,6 +338,7 @@ actor ChatSession {
     self.convertDataPart = `init`.convertDataPart
     self.requestStream = `init`.requestStream
     self.reconnectToStream = `init`.reconnectToStream
+    self.answerTool = `init`.answerTool
     self.onError = `init`.onError
     self.onFinish = `init`.onFinish
     self.generateID = `init`.generateID
@@ -445,11 +461,14 @@ actor ChatSession {
   ) async {
     do {
       let jsonValue = try encodeJSONValue(output)
-      updateToolPart(toolCallID: toolCallID) { toolPart in
+      let found = updateToolPart(toolCallID: toolCallID) { toolPart in
         toolPart.output = jsonValue
         toolPart.state = .outputAvailable(preliminary: false)
       }
       await emitUpdate()
+      if found {
+        await answer(.output(.init(chatID: id, toolCallID: toolCallID, toolName: tool.name, output: .value(jsonValue))))
+      }
       await maybeAutoSubmit()
     } catch {
       self.error = error
@@ -463,10 +482,13 @@ actor ChatSession {
     toolCallID: String,
     errorText: String
   ) async {
-    updateToolPart(toolCallID: toolCallID) { toolPart in
+    let found = updateToolPart(toolCallID: toolCallID) { toolPart in
       toolPart.state = .outputError(errorText: errorText)
     }
     await emitUpdate()
+    if found {
+      await answer(.output(.init(chatID: id, toolCallID: toolCallID, toolName: tool.name, output: .error(errorText))))
+    }
     await maybeAutoSubmit()
   }
 
@@ -475,11 +497,22 @@ actor ChatSession {
     approved: Bool,
     reason: String? = nil
   ) async {
+    var toolCallID: String?
     updateToolPart(matchingApprovalID: approvalID) { toolPart in
       toolPart.state = .approvalResponded(approvalID: approvalID, approved: approved, reason: reason)
       toolPart.approval = .init(id: approvalID, approved: approved, reason: reason)
+      toolCallID = toolPart.toolCallID
     }
     await emitUpdate()
+    if let toolCallID {
+      await answer(.approval(.init(
+        chatID: id,
+        approvalID: approvalID,
+        toolCallID: toolCallID,
+        approved: approved,
+        reason: reason
+      )))
+    }
     await maybeAutoSubmit()
   }
 
@@ -504,6 +537,15 @@ actor ChatSession {
     await broadcaster.broadcast(snap)
   }
 
+  private func answer(_ answer: ChatToolAnswer) async {
+    guard let answerTool else { return }
+    do {
+      try await answerTool(answer)
+    } catch {
+      await fail(error)
+    }
+  }
+
   private func maybeAutoSubmit() async {
     guard status != .submitted && status != .streaming else { return }
     guard let predicate = sendAutomaticallyWhen else { return }
@@ -514,15 +556,17 @@ actor ChatSession {
     }
   }
 
+  @discardableResult
   private func updateToolPart(
     toolCallID: String,
     update: (inout ChatToolPart) -> Void
-  ) {
-    guard let found = findToolPartIndex(toolCallID: toolCallID) else { return }
+  ) -> Bool {
+    guard let found = findToolPartIndex(toolCallID: toolCallID) else { return false }
     let (messageIndex, toolPartIndex) = found
-    guard case var .tool(toolPart) = messages[messageIndex].parts[toolPartIndex] else { return }
+    guard case var .tool(toolPart) = messages[messageIndex].parts[toolPartIndex] else { return false }
     update(&toolPart)
     messages[messageIndex].parts[toolPartIndex] = .tool(toolPart)
+    return true
   }
 
   private func updateToolPart(
@@ -755,6 +799,10 @@ actor ChatSession {
       await fail(error)
     }
 
+    if closeStreamingParts() {
+      await emitUpdate()
+    }
+
     activeRequestTask = nil
     activeCancellationToken = nil
 
@@ -871,6 +919,10 @@ actor ChatSession {
       await fail(error)
     }
 
+    if closeStreamingParts() {
+      await emitUpdate()
+    }
+
     activeRequestTask = nil
     activeCancellationToken = nil
 
@@ -888,6 +940,28 @@ actor ChatSession {
     if isError == false && isAbort == false {
       await maybeAutoSubmit()
     }
+  }
+
+  /// Once a request has ended, nothing it started is still streaming. A stopped or failed turn leaves its open
+  /// text and reasoning finished where they stopped, so a reasoning row reads "Thought" rather than "Thinking".
+  private func closeStreamingParts() -> Bool {
+    guard let index = messages.indices.last, messages[index].role == .assistant else { return false }
+    var closed = false
+    for partIndex in messages[index].parts.indices {
+      switch messages[index].parts[partIndex] {
+      case .text(var part) where part.state == .streaming:
+        part.state = .done
+        messages[index].parts[partIndex] = .text(part)
+        closed = true
+      case .reasoning(var part) where part.state == .streaming:
+        part.state = .done
+        messages[index].parts[partIndex] = .reasoning(part)
+        closed = true
+      default:
+        break
+      }
+    }
+    return closed
   }
 
   private func latestToolPart(toolCallID: String) -> ChatToolPart? {
