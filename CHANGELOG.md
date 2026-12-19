@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A live work log row swaps tools with a quick fade: the next tool's line fades in as the last one fades out,
+  both drifting up a few points. Nothing clips them, so the outgoing line no longer slides behind an edge.
 - A new composer placeholder crossfades with the old one in place, instead of the old one vanishing before
   the new one fades in. Changing it often, or again mid-fade, doesn't snap or move the field.
 - Send takes taps anywhere in its 36pt control slot. Grayed out on the resting composer, a tap on it opens the

@@ -385,11 +385,13 @@ struct ConversationScrollerCore {
 
   // The row opened or closed by hand has finished animating. If the end is still in
   // view (the row fit), follow resumes; if the row pushed the end below the fold,
-  // the reader stays where they are.
+  // the reader stays where they are. A transcript shorter than the viewport rests
+  // above the end, where `canRearmFollow` never holds; with no tail spacer to drop,
+  // the end being in view is enough there.
   mutating func rowResizeSettled() {
     guard holdsUntilScroll else { return }
     holdsUntilScroll = false
-    if mode == .freeScrolling, canRearmFollow {
+    if mode == .freeScrolling, canRearmFollow || (spacerHeight == 0 && isAtEnd) {
       rearmFollow()
     }
   }

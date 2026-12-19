@@ -14,7 +14,7 @@ struct SidePaneChatDemoView: View {
   @State private var questionRequest: AskUserQuestionRequest?
   @State private var turnTask: Task<Void, Never>?
   /// The streaming turn waits here for the approval it asked for.
-  @State private var pendingApproval: CheckedContinuation<Bool, Never>?
+  @State private var pendingApproval: (id: String, continuation: CheckedContinuation<Bool, Never>)?
 
   var body: some View {
     HStack(spacing: 0) {
@@ -75,7 +75,7 @@ struct SidePaneChatDemoView: View {
         onSend: { prompt in streamTurn(prompt: prompt) },
         onStop: {
           turnTask?.cancel()
-          pendingApproval?.resume(returning: false)
+          pendingApproval?.continuation.resume(returning: false)
           pendingApproval = nil
           status = .ready
         }
@@ -98,8 +98,8 @@ struct SidePaneChatDemoView: View {
         tool.state = .outputDenied(approvalID: approvalID, reason: reason ?? "Denied")
       }
     }
-    if let pendingApproval {
-      pendingApproval.resume(returning: approved)
+    if let pendingApproval, pendingApproval.id == approvalID {
+      pendingApproval.continuation.resume(returning: approved)
       self.pendingApproval = nil
     } else if approved {
       // The transcript's own pending approval: finish it at once.
@@ -223,7 +223,7 @@ struct SidePaneChatDemoView: View {
         )))
       }
       let approved = await withCheckedContinuation { continuation in
-        pendingApproval = continuation
+        pendingApproval = (approvalID, continuation)
       }
       guard Task.isCancelled == false else { return }
       if approved {

@@ -784,6 +784,27 @@ private func syncCoreAtEnd() -> ConversationScrollerCore {
   #expect(core.mode == .followingBottom)
 }
 
+@Test func rowResize_settledResumesFollowInAShortConversation() {
+  var core = ConversationScrollerCore()
+  core.endMarkerContentMaxY = 300
+  core.geometry = geometry(offsetY: 0, contentHeight: 300)
+  core.mode = .followingBottom
+  core.rowResizeBegan()
+  // The row grew, and the whole transcript still fits in the 600pt viewport.
+  core.endMarkerContentMaxY = 420
+  _ = core.handleGeometryChange(geometry(offsetY: 0, contentHeight: 420), totalDisplayCount: 3)
+  core.rowResizeSettled()
+  #expect(core.mode == .followingBottom)
+}
+
+@Test func rowResize_settledKeepsAVisibleTailSpacer() {
+  var core = anchoredCore()
+  core.rowResizeBegan()
+  core.rowResizeSettled()
+  #expect(core.spacerHeight > 0)
+  #expect(core.mode == .freeScrolling)
+}
+
 @Test func rowResize_settledKeepsTheReaderWhenTheRowPushedTheEndAway() {
   var core = coreAtEnd()
   core.rowResizeBegan()

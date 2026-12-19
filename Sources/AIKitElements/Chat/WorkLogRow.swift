@@ -153,7 +153,7 @@ struct WorkLogRow<DetailContent: View>: View {
       if reduceMotion {
         displayedHeader = next
       } else {
-        withAnimation(.smooth(duration: 0.28)) {
+        withAnimation(.easeOut(duration: 0.16)) {
           displayedHeader = next
         }
       }
@@ -165,10 +165,9 @@ struct WorkLogRow<DetailContent: View>: View {
       ZStack(alignment: .leading) {
         headerContent(for: displayedHeader)
           .id(displayedHeader.transitionID ?? "static")
-          .transition(verticalSwipeTransition)
+          .transition(headerSwapTransition)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
-      .clipped()
 
       if let badge = displayedHeader.trailingBadge, badge.isEmpty == false {
         Text(badge)
@@ -230,13 +229,15 @@ struct WorkLogRow<DetailContent: View>: View {
     snapshot.isError && chatTheme.tool.failureStyle == .destructive
   }
 
-  private var verticalSwipeTransition: AnyTransition {
+  /// The next tool's line fades in as the last one fades out, both drifting up a few points. Nothing clips
+  /// them, so the outgoing line never disappears behind an edge.
+  private var headerSwapTransition: AnyTransition {
     if reduceMotion {
       return .opacity
     }
     return .asymmetric(
-      insertion: .offset(y: 14).combined(with: .opacity),
-      removal: .offset(y: -14).combined(with: .opacity)
+      insertion: .offset(y: 4).combined(with: .opacity),
+      removal: .offset(y: -4).combined(with: .opacity)
     )
   }
 
