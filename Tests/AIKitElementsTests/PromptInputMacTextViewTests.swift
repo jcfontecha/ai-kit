@@ -120,10 +120,30 @@ final class PromptInputMacTextViewTests: XCTestCase {
     XCTAssertEqual(field.hidden, .zero)
   }
 
+  /// A pasted script scrolls, and deleting it brings the field back to one line.
+  func testAPastedScriptScrollsAndGoesAgain() throws {
+    let field = try field()
+    let oneLine = field.scrollView.frame.height
+    let script = String(repeating: "Cut the intro down to fifteen seconds and then put the product shot over it.\n", count: 400)
+    field.textView.insertText(script, replacementRange: field.textView.selectedRange())
+    field.settle()
+    XCTAssertEqual(field.scrollView.frame.height, oneLine * 10)
+    XCTAssertGreaterThan(field.textView.frame.height, oneLine * 400)
+    field.textView.selectAll(nil)
+    field.textView.deleteBackward(nil)
+    field.settle()
+    XCTAssertEqual(field.scrollView.frame.height, oneLine)
+    XCTAssertEqual(field.textView.frame.height, oneLine)
+    XCTAssertEqual(field.scrollView.verticalScroller?.isHidden, true)
+  }
+
   func testPastTenLinesTheScrollBarTakesNoWidth() throws {
     let field = try field()
     field.type(String(repeating: "and then keep going for longer than it shows ", count: 14))
+    let layout = try XCTUnwrap(field.textView.textLayoutManager)
+    layout.ensureLayout(for: layout.documentRange)
     XCTAssertGreaterThan(field.textView.frame.height, field.scrollView.contentView.bounds.height)
+    XCTAssertEqual(field.textView.frame.height, layout.usageBoundsForTextContainer.height, accuracy: 1)
     XCTAssertEqual(field.scrollView.contentView.bounds.width, field.scrollView.bounds.width)
     XCTAssertEqual(field.hidden.width, 0)
   }
