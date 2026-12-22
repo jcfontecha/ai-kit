@@ -56,7 +56,7 @@ Claude Code keeps the conversation itself: each request sends only the newest us
 
 Every tool part is Claude Code's own tool, marked provider-executed and dynamic. AIKit never runs it.
 
-The transport also takes `model`, `allowedTools`, `disallowedTools` and `additionalDirectories`, which become Claude Code's `--model`, `--allowedTools`, `--disallowedTools` and `--add-dir`, and `environment`, variables set for the process on top of the ones `locate()` found.
+The transport also takes `model`, `permissionMode`, `allowedTools`, `disallowedTools` and `additionalDirectories`, which become Claude Code's `--model`, `--permission-mode`, `--allowedTools`, `--disallowedTools` and `--add-dir`, and `environment`, variables set for the process on top of the ones `locate()` found.
 
 ## Permission prompts
 

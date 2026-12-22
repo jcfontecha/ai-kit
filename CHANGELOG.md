@@ -82,8 +82,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer (videos, pictures, a button to connect an account). They never fold into a completed turn's
   `Worked for …` disclosure; they stay with the final response, under the fold's header, in the order they came.
 
+- `ClaudeCodeTransport(permissionMode:)`: Claude Code's `--permission-mode`. In `auto` Claude Code reviews
+  actions itself instead of asking about each.
+
 ### Changed
 
+- `ApprovalBanner` is one flat card in the transcript's own colors. It no longer has yellow-tinted glass and a
+  warning triangle, which macOS turned gray in a window behind another. `title` is optional, and a tool waiting
+  for approval shows only what will run.
 - A live work log row swaps tools with a quick fade: the next tool's line fades in as the last one fades out,
   both drifting up a few points. Nothing clips them, so the outgoing line no longer slides behind an edge.
 - A new composer placeholder crossfades with the old one in place, instead of the old one vanishing before
@@ -130,6 +136,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Mac composer no longer cuts off the ends of its lines, or shows a scroll bar beside text that fits on a
+  Mac set to always show scroll bars.
 - A turn that is stopped, disconnects or fails leaves its open text and reasoning finished where they stopped,
   so a reasoning row reads "Thought" instead of "Thinking" after the turn has ended.
 - Pressing the composer lights its glass as one surface, instead of a second, rounder one inside it.

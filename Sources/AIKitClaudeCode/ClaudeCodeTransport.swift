@@ -77,6 +77,9 @@ public actor ClaudeCodeTransport: ChatTransport {
   ///   - directory: Where Claude Code works: the chat's project folder.
   ///   - sessionID: A session to continue (`--resume`); `nil` starts a new one (`--session-id`).
   ///   - model: Claude Code's `--model`, such as `sonnet` or a full model name.
+  ///   - permissionMode: Claude Code's `--permission-mode`, which decides what asks first. In `auto` Claude Code
+  ///     reviews each action itself and asks only after blocking several in a row; where auto mode isn't available
+  ///     to the user it starts in its manual mode instead.
   ///   - allowedTools: Tools that run without asking (`--allowedTools`), such as `Bash(git *)`.
   ///   - disallowedTools: Tools Claude Code may not use (`--disallowedTools`).
   ///   - appendSystemPrompt: Text added to Claude Code's system prompt (`--append-system-prompt`).
@@ -87,6 +90,7 @@ public actor ClaudeCodeTransport: ChatTransport {
     directory: URL,
     resuming sessionID: String? = nil,
     model: String? = nil,
+    permissionMode: String? = nil,
     allowedTools: [String] = [],
     disallowedTools: [String] = [],
     appendSystemPrompt: String? = nil,
@@ -105,6 +109,7 @@ public actor ClaudeCodeTransport: ChatTransport {
           sessionID: id,
           resuming: resuming,
           model: model,
+          permissionMode: permissionMode,
           allowedTools: allowedTools,
           disallowedTools: disallowedTools,
           appendSystemPrompt: appendSystemPrompt,
@@ -136,6 +141,7 @@ public actor ClaudeCodeTransport: ChatTransport {
     sessionID: String,
     resuming: Bool,
     model: String?,
+    permissionMode: String?,
     allowedTools: [String],
     disallowedTools: [String],
     appendSystemPrompt: String?,
@@ -153,6 +159,7 @@ public actor ClaudeCodeTransport: ChatTransport {
       resuming ? "--resume=\(sessionID)" : "--session-id=\(sessionID)",
     ]
     if let model { arguments.append("--model=\(model)") }
+    if let permissionMode { arguments.append("--permission-mode=\(permissionMode)") }
     if allowedTools.isEmpty == false { arguments.append("--allowedTools=\(allowedTools.joined(separator: ","))") }
     if disallowedTools.isEmpty == false { arguments.append("--disallowedTools=\(disallowedTools.joined(separator: ","))") }
     if let appendSystemPrompt { arguments.append("--append-system-prompt=\(appendSystemPrompt)") }

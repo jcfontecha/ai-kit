@@ -44,7 +44,7 @@ struct PromptInputMacTextView: NSViewRepresentable {
     textView.string = text
     textView.delegate = context.coordinator
 
-    let scrollView = NSScrollView()
+    let scrollView = ComposerScrollView()
     scrollView.drawsBackground = false
     scrollView.contentView.drawsBackground = false
     scrollView.focusRingType = .none
@@ -88,8 +88,8 @@ struct PromptInputMacTextView: NSViewRepresentable {
     guard let width = proposal.width, width.isFinite, width > 0,
           let textView = nsView.documentView as? ComposerTextView else { return nil }
     let maxHeight = Self.lineHeight * CGFloat(max(1, maxVisibleLines))
-    let height = min(max(textView.contentHeight(forWidth: width), Self.lineHeight), maxHeight)
-    return CGSize(width: width, height: height)
+    let contentHeight = context.coordinator.measurer.height(of: textView.attributedString(), width: width, upTo: maxHeight)
+    return CGSize(width: width, height: min(max(contentHeight, Self.lineHeight), maxHeight))
   }
 
   private func configure(_ textView: ComposerTextView, context: Context) {
@@ -106,6 +106,7 @@ struct PromptInputMacTextView: NSViewRepresentable {
     var onCancel: () -> Bool = { false }
     var lastFocusRequestToken = FocusRequestToken(external: 0, internal: 0)
     var lastTextSource = ""
+    let measurer = Measurer()
     /// The field's own: text replaced from outside (a send, a question's answer) drops only its history.
     private let undoManager = UndoManager()
 
@@ -160,6 +161,54 @@ struct PromptInputMacTextView: NSViewRepresentable {
     }
   }
 
+  /// The height text takes at a width, laid out apart from the field. SwiftUI asks about several widths before it
+  /// settles on one, and a field laid out at a width it wasn't given shows its lines cut off.
+  @MainActor
+  final class Measurer {
+    private let storage = NSTextContentStorage()
+    private let layoutManager = NSTextLayoutManager()
+    private let container = NSTextContainer()
+
+    init() {
+      container.lineFragmentPadding = 0
+      layoutManager.textContainer = container
+      storage.addTextLayoutManager(layoutManager)
+    }
+
+    /// The text's height, or some height past `limit` when it's taller.
+    func height(of text: NSAttributedString, width: CGFloat, upTo limit: CGFloat) -> CGFloat {
+      container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+      storage.attributedString = text
+      return layoutManager.height(upTo: limit)
+    }
+  }
+
+  /// Holds the text at exactly the width it shows, and scrolls only once there is more than fits.
+  ///
+  /// Its scroll bar lies over the text and goes away again, also on a Mac set to always show scroll bars: one with a
+  /// column of its own would narrow the text and stand beside a single line.
+  final class ComposerScrollView: NSScrollView {
+    override var scrollerStyle: NSScroller.Style {
+      get { .overlay }
+      set { super.scrollerStyle = .overlay }
+    }
+
+    override func tile() {
+      super.tile()
+      guard let textView = documentView as? NSTextView else { return }
+      let shown = contentView.bounds.size
+      if textView.frame.width != shown.width {
+        textView.setFrameSize(NSSize(width: shown.width, height: textView.frame.height))
+      }
+      // The text view rounds its height up while the composer grows or shrinks and keeps it, a point the field would
+      // scroll by.
+      if textView.frame.height != shown.height, let layout = textView.textLayoutManager,
+         layout.height(upTo: shown.height) <= shown.height {
+        textView.setFrameSize(shown)
+      }
+    }
+  }
+
   final class ComposerTextView: NSTextView {
     var onPasteImages: (([NSImage]) -> Void)?
     var onEditingChanged: ((Bool) -> Void)?
@@ -186,16 +235,6 @@ struct PromptInputMacTextView: NSViewRepresentable {
         guard let self, isEditable, window.firstResponder === window else { return }
         window.makeFirstResponder(self)
       }
-    }
-
-    /// The height the text takes laid out `width` wide, its last empty line included.
-    func contentHeight(forWidth width: CGFloat) -> CGFloat {
-      if abs(frame.width - width) > 0.5 {
-        setFrameSize(NSSize(width: width, height: frame.height))
-      }
-      guard let textLayoutManager else { return 0 }
-      textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
-      return ceil(textLayoutManager.usageBoundsForTextContainer.height)
     }
 
     // MARK: Images
@@ -263,6 +302,19 @@ struct PromptInputMacTextView: NSViewRepresentable {
       else { return nil }
       return images
     }
+  }
+}
+
+private extension NSTextLayoutManager {
+  /// The text's height, its last empty line included. Lays out no more than it takes to pass `limit`: a pasted script
+  /// can be thousands of lines.
+  func height(upTo limit: CGFloat) -> CGFloat {
+    var height: CGFloat = 0
+    enumerateTextLayoutFragments(from: documentRange.location, options: [.ensuresLayout, .ensuresExtraLineFragment]) {
+      height = $0.layoutFragmentFrame.maxY
+      return height <= limit
+    }
+    return ceil(height)
   }
 }
 #endif

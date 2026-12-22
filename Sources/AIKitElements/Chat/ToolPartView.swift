@@ -116,6 +116,7 @@ public struct ToolPartView: View {
       if awaitingApproval {
         ApprovalBanner(
           state: .requested,
+          title: nil,
           message: ToolWorkPresentation.approvalMessage(
             for: tool,
             statusStrings: resolvedStatusStrings,
@@ -196,6 +197,7 @@ struct ToolPartDefaultContent: View {
       if includeApprovalBanner, case .approvalRequested = tool.state {
         ApprovalBanner(
           state: .requested,
+          title: nil,
           message: ToolWorkPresentation.approvalMessage(
             for: tool,
             statusStrings: statusStrings ?? chatTheme.tool.defaultStatusStrings,
