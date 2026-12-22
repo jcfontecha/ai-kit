@@ -6,9 +6,12 @@ public enum ApprovalBannerState: Hashable, Sendable {
   case rejected
 }
 
+/// A tool call waiting on the user, and what they answered. It is part of the transcript, so it's drawn flat like the
+/// messages around it, the same in a window in front or behind.
 public struct ApprovalBanner: View {
   public var state: ApprovalBannerState
-  public var title: String
+  /// The line above `message`; `nil` when the message says it all.
+  public var title: String?
   public var message: String?
   public var onApprove: (() -> Void)?
   public var onReject: (() -> Void)?
@@ -17,7 +20,7 @@ public struct ApprovalBanner: View {
 
   public init(
     state: ApprovalBannerState,
-    title: String = "Approval required",
+    title: String? = "Approval required",
     message: String? = nil,
     onApprove: (() -> Void)? = nil,
     onReject: (() -> Void)? = nil
@@ -31,21 +34,18 @@ public struct ApprovalBanner: View {
 
   public var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        Image(systemName: "exclamationmark.triangle")
-          .font(.subheadline.weight(.medium))
-          .foregroundStyle(iconTint)
+      if let title {
         Text(title)
           .font(.subheadline.weight(.semibold))
-        Spacer()
       }
 
       switch state {
       case .requested:
         if let message {
           Text(message)
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+            .font(title == nil ? .subheadline : .footnote)
+            .foregroundStyle(title == nil ? .primary : .secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: 8) {
           Button("Reject") { onReject?() }
@@ -76,32 +76,13 @@ public struct ApprovalBanner: View {
           .foregroundStyle(tintsRejection ? Color.red : Color.secondary)
       }
     }
-    .padding(10)
-    .glassSurface(cornerRadius: 12, interactive: false, tint: tint)
+    .padding(12)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
   }
 
   /// A rejection is red unless the theme draws tool failures in their usual colors.
   private var tintsRejection: Bool {
     chatTheme.tool.failureStyle == .destructive
   }
-
-  private var iconTint: Color {
-    switch state {
-    case .requested: .orange
-    case .approved: .green
-    case .rejected: tintsRejection ? .red : .secondary
-    }
-  }
-
-  private var tint: Color? {
-    switch state {
-    case .requested:
-      return Color.yellow.opacity(0.10)
-    case .approved:
-      return Color.green.opacity(0.10)
-    case .rejected:
-      return tintsRejection ? Color.red.opacity(0.10) : nil
-    }
-  }
 }
-

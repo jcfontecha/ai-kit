@@ -536,6 +536,7 @@ final class ClaudeCodeTransportTests: XCTestCase {
         sessionID: "s",
         resuming: false,
         model: "sonnet",
+        permissionMode: "auto",
         allowedTools: ["Bash(slate *)", "Read"],
         disallowedTools: ["WebFetch"],
         appendSystemPrompt: "Be brief.",
@@ -544,7 +545,7 @@ final class ClaudeCodeTransportTests: XCTestCase {
       [
         "-p", "--input-format=stream-json", "--output-format=stream-json", "--include-partial-messages", "--verbose",
         "--permission-prompts=host", "--permission-prompt-tool=stdio", "--session-id=s",
-        "--model=sonnet", "--allowedTools=Bash(slate *),Read", "--disallowedTools=WebFetch",
+        "--model=sonnet", "--permission-mode=auto", "--allowedTools=Bash(slate *),Read", "--disallowedTools=WebFetch",
         "--append-system-prompt=Be brief.", "--add-dir=/tmp/skills",
       ]
     )
@@ -553,6 +554,7 @@ final class ClaudeCodeTransportTests: XCTestCase {
         sessionID: "s",
         resuming: true,
         model: nil,
+        permissionMode: nil,
         allowedTools: [],
         disallowedTools: [],
         appendSystemPrompt: nil,
