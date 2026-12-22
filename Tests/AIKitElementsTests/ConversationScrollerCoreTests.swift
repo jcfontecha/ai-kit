@@ -493,6 +493,18 @@ private func syncCoreAtEnd() -> ConversationScrollerCore {
   #expect(core.anchoredTargetOffset == 836)
 }
 
+@Test func syncLayout_noPeekPutsTheSentMessageAtTheTop() {
+  var core = syncCoreAtEnd()
+  core.previousItemPeek = 0
+  _ = core.handleContentChange(
+    rows: [row("u0", anchor: true), row("a0"), row("u1", anchor: true)],
+    rowGap: 16,
+    bottomContentPadding: 16
+  )
+  // 1016 - topInset(116), with nothing of the previous turn above it.
+  #expect(core.resolveAnchorPlacement(rowContentMinY: 1016, contentHeight: 1080) == 900)
+}
+
 @Test func syncLayout_firstSendIntoEmptyChatClampsToNegativeTopInsetAndReservesSpacer() {
   var core = ConversationScrollerCore(usesSynchronousLayout: true)
   _ = core.handleAppear(rows: [])

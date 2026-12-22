@@ -355,6 +355,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
 
     self.hostEnvironment = environment
     collectionView.topEdgeEffect.style = environment.conversationSoftensTopEdge ? .soft : .automatic
+    scroller.core.previousItemPeek = environment.conversationPreviousItemPeek
     self.messageView = messageView
     self.totalDisplayCount = totalDisplayCount
     self.showsScrollButton = showsScrollButton
@@ -630,8 +631,8 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
         syncCoreGeometryFromCollectionView()
       }
 
-    case .toAnchorRow(let id, let peek, let animated):
-      executeAnchorToRow(id: id, peek: peek, animated: animated)
+    case .toAnchorRow(let id, _, let animated):
+      executeAnchorToRow(id: id, animated: animated)
 
     case .preserveRowOffset(let id):
       guard let indexPath = dataSource.indexPath(for: id) else { return }
@@ -682,7 +683,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     }
   }
 
-  private func executeAnchorToRow(id: String, peek: CGFloat, animated: Bool) {
+  private func executeAnchorToRow(id: String, animated: Bool) {
     guard let indexPath = dataSource.indexPath(for: id) else { return }
     performProgrammaticUpdate {
       let startingOffsetY = collectionView.contentOffset.y
@@ -753,8 +754,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
       let contentHeight = collectionView.contentSize.height
       guard let targetOffsetY = scroller.resolveAnchorPlacement(
         rowContentMinY: rowMinY,
-        contentHeight: contentHeight,
-        peek: peek
+        contentHeight: contentHeight
       ) else {
         collectionView.contentOffset = CGPoint(x: 0, y: startingOffsetY)
         CATransaction.commit()
@@ -762,7 +762,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
       }
 
       applyContentInsetsFromCore()
-      // Settle the final target viewport so the 64pt peeking row above
+      // Settle the final target viewport so the peeking row above
       // `indexPath` is also measured with its real height before gliding.
       collectionView.contentOffset = CGPoint(x: 0, y: targetOffsetY)
       collectionView.layoutIfNeeded()
@@ -771,8 +771,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
       if let settledAttrs = collectionView.layoutAttributesForItem(at: indexPath),
          let resolved = scroller.resolveAnchorPlacement(
            rowContentMinY: settledAttrs.frame.minY,
-           contentHeight: collectionView.contentSize.height,
-           peek: peek
+           contentHeight: collectionView.contentSize.height
          ) {
         applyContentInsetsFromCore()
         finalTargetOffsetY = resolved

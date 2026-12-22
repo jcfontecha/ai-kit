@@ -24,7 +24,16 @@ private struct ConversationSoftensTopEdgeKey: EnvironmentKey {
   static let defaultValue: Bool = false
 }
 
+private struct ConversationPreviousItemPeekKey: EnvironmentKey {
+  static let defaultValue: CGFloat = ConversationScrollerConstants.previousItemPeek
+}
+
 extension EnvironmentValues {
+  var conversationPreviousItemPeek: CGFloat {
+    get { self[ConversationPreviousItemPeekKey.self] }
+    set { self[ConversationPreviousItemPeekKey.self] = newValue }
+  }
+
   var conversationSoftensTopEdge: Bool {
     get { self[ConversationSoftensTopEdgeKey.self] }
     set { self[ConversationSoftensTopEdgeKey.self] = newValue }
@@ -74,8 +83,11 @@ public extension View {
     environment(\.conversationShowsScrollButton, shows)
   }
 
-  func conversationAnchorsNewUserMessagesToTop(_ enabled: Bool) -> some View {
+  /// Scrolls a message to the top as it is sent, with room below it for the reply.
+  /// - Parameter peek: How much of the conversation before it stays in view above it. A short sheet has none to spare.
+  func conversationAnchorsNewUserMessagesToTop(_ enabled: Bool, peek: CGFloat = 64) -> some View {
     environment(\.conversationAnchorsNewUserMessagesToTop, enabled)
+      .environment(\.conversationPreviousItemPeek, peek)
   }
 
   func conversationDebugOverlayEnabled(_ enabled: Bool) -> some View {

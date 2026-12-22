@@ -25,6 +25,7 @@ public struct Conversation<MessageView: View>: View {
   @Environment(\.conversationBottomOverlayHeight) private var bottomOverlayHeight
   @Environment(\.conversationShowsScrollButton) private var showsScrollButton
   @Environment(\.conversationAnchorsNewUserMessagesToTop) private var anchorsNewUserMessagesToTop
+  @Environment(\.conversationPreviousItemPeek) private var previousItemPeek
   @Environment(\.conversationDebugOverlayEnabled) private var debugOverlayEnabled
   @Environment(\.conversationTopOverlayHeight) private var topOverlayHeight
   @Environment(\.conversationScrollToLatestRequest) private var scrollToLatestRequest
@@ -184,6 +185,7 @@ public struct Conversation<MessageView: View>: View {
         apply(scroller.scrollPhase(Self.mapScrollPhase(newPhase)), proxy: proxy)
       }
       .scrollEdgeEffectStyle(.soft, for: .bottom)
+      .onChange(of: previousItemPeek, initial: true) { _, peek in scroller.core.previousItemPeek = peek }
       .onAppear {
         apply(scroller.appear(rows: rows), proxy: proxy)
       }
