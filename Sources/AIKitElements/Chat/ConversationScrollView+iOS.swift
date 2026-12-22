@@ -78,6 +78,17 @@ private final class ConversationMessageCell: UICollectionViewCell {
   }
 
   func configure(rootView: AnyView, parent: UIViewController) {
+    // The row follows its content's height at the width it has, whatever makes it grow. Until the row catches up, the
+    // content runs over its bottom edge and never up into the row above.
+    let rootView = AnyView(
+      rootView
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] height in
+          guard let self, abs(height - bounds.height) > 0.5 else { return }
+          invalidateIntrinsicContentSize()
+        }
+        .frame(minHeight: 0, alignment: .top)
+    )
     if let hostingController {
       if hostParent !== parent {
         hostingController.willMove(toParent: nil)
