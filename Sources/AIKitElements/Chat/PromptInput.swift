@@ -1096,7 +1096,7 @@ public struct PromptInputField: View {
     }
     do {
       try withAnimation(.smooth(duration: 0.3)) {
-        try dictation.start()
+        try dictation.start(for: .init(question: activeQuestion, in: questionRequest))
       }
     } catch {
       return false
@@ -1121,32 +1121,33 @@ public struct PromptInputField: View {
     withAnimation(.smooth(duration: 0.3)) {
       dictation.finish(outcome, with: dictationModel) { transcript in
         withAnimation(.smooth(duration: 0.35)) {
+          let destination = dictation.destination
           dictation.reset()
-          deliverDictation(transcript, outcome)
+          deliverDictation(transcript, to: destination, outcome)
         }
       }
     }
   }
 
-  /// The transcript goes after the draft; sent, if that's what the dictation was for and anything
-  /// was heard.
-  private func deliverDictation(_ transcript: String, _ outcome: PromptInputDictationOutcome) {
-    if let activeQuestion {
-      let typed = questionSession.draft(for: activeQuestion).customAnswer
+  /// The transcript goes after what's in the field the dictation was started in; sent, if that's what
+  /// it was for and anything was heard. An answer to a question that has gone since stays in the
+  /// draft, unsent: it was never meant as a message.
+  private func deliverDictation(
+    _ transcript: String, to destination: PromptInputDictationDestination, _ outcome: PromptInputDictationOutcome
+  ) {
+    if let question = destination.question(in: questionRequest) {
+      let typed = questionSession.draft(for: question).customAnswer
       let answer = PromptInputDictation.appending(transcript, to: typed)
       guard answer != typed else { return }
-      questionSession.setCustomAnswer(answer, for: activeQuestion)
+      questionSession.setCustomAnswer(answer, for: question)
       dictationInsertions += 1
-      if outcome == .send { advanceQuestion() }
+      if outcome == .send, question.id == activeQuestion?.id { advanceQuestion() }
       return
     }
     let draft = PromptInputDictation.appending(transcript, to: text)
     guard draft != text else { return }
     text = draft
-    switch outcome {
-    case .insert: dictatedDraft = draft
-    case .send: onSend(takeText())
-    }
+    if outcome == .send, destination == .draft { onSend(takeText()) } else { dictatedDraft = draft }
   }
 
   private func cancelDictation() {
