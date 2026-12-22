@@ -10,12 +10,13 @@ import UniformTypeIdentifiers
 ///
 /// On iOS the menu turns into a photo panel over the keyboard; the back button returns to the menu,
 /// and the photos picked are delivered when the panel closes. Elsewhere it opens the system picker.
+/// `onPickItems` hands over the picker's own items instead, for a host that keeps the photos' files.
 public struct PromptInputPhotosButton: View {
   let title: String
   let systemImage: String
   let customImage: Image?
   let maxSelectionCount: Int
-  let onPick: ([PlatformImage]) -> Void
+  private let pick: PromptInputPhotosPick
 
   @Environment(\.promptInputAddMenuActions) private var menuActions
   @State private var fallbackSelection: [PhotosPickerItem] = []
@@ -30,7 +31,7 @@ public struct PromptInputPhotosButton: View {
     self.systemImage = systemImage
     self.customImage = nil
     self.maxSelectionCount = maxSelectionCount
-    self.onPick = onPick
+    self.pick = .images(onPick)
   }
 
   public init(
@@ -43,8 +44,23 @@ public struct PromptInputPhotosButton: View {
     self.systemImage = "photo.on.rectangle"
     self.customImage = image
     self.maxSelectionCount = maxSelectionCount
-    self.onPick = onPick
+    self.pick = .images(onPick)
   }
+
+  #if !os(macOS)
+  public init(
+    _ title: String = "Photos",
+    systemImage: String = "photo.on.rectangle",
+    maxSelectionCount: Int = 10,
+    onPickItems: @escaping ([PhotosPickerItem]) -> Void
+  ) {
+    self.title = title
+    self.systemImage = systemImage
+    self.customImage = nil
+    self.maxSelectionCount = maxSelectionCount
+    self.pick = .items(onPickItems)
+  }
+  #endif
 
   private var label: some View {
     Label {
@@ -64,7 +80,7 @@ public struct PromptInputPhotosButton: View {
     #else
     if let menuActions {
       Button {
-        menuActions.showPhotos(.init(maxSelectionCount: maxSelectionCount, onPick: onPick))
+        menuActions.showPhotos(.init(maxSelectionCount: maxSelectionCount, pick: pick))
       } label: {
         label
       }
@@ -73,7 +89,8 @@ public struct PromptInputPhotosButton: View {
         selection: $fallbackSelection,
         maxSelectionCount: maxSelectionCount,
         selectionBehavior: .ordered,
-        matching: .images
+        matching: .images,
+        preferredItemEncoding: pick.encoding
       ) {
         Label {
           Text(title)
@@ -88,7 +105,7 @@ public struct PromptInputPhotosButton: View {
       .onChange(of: fallbackSelection) { _, items in
         guard items.isEmpty == false else { return }
         fallbackSelection = []
-        PromptInputPhotoLoader.deliver(items, to: onPick)
+        pick.deliver(items)
       }
     }
     #endif
@@ -102,14 +119,33 @@ public struct PromptInputPhotosButton: View {
     panel.canChooseDirectories = false
     guard panel.runModal() == .OK else { return }
     let images = panel.urls.prefix(maxSelectionCount).compactMap { NSImage(contentsOf: $0) }
-    if images.isEmpty == false { onPick(Array(images)) }
+    if images.isEmpty == false, case .images(let onPick) = pick { onPick(Array(images)) }
   }
   #endif
 }
 
 struct PromptInputPhotosRequest {
   var maxSelectionCount: Int
-  var onPick: ([PlatformImage]) -> Void
+  var pick: PromptInputPhotosPick
+}
+
+/// How the picked photos are handed back.
+enum PromptInputPhotosPick {
+  case images(([PlatformImage]) -> Void)
+  case items(([PhotosPickerItem]) -> Void)
+
+  /// A host that reads the items gets each photo's file as it is in the library, not one made for sharing.
+  var encoding: PhotosPickerItem.EncodingDisambiguationPolicy {
+    if case .items = self { .current } else { .automatic }
+  }
+
+  @MainActor
+  func deliver(_ picked: [PhotosPickerItem]) {
+    switch self {
+    case .images(let onPick): PromptInputPhotoLoader.deliver(picked, to: onPick)
+    case .items(let onPick): onPick(picked)
+    }
+  }
 }
 
 /// What the `+` menu's items can ask of the menu they're in.
@@ -315,6 +351,7 @@ private struct PromptInputAddMenuOverlay: View {
     return PromptInputPhotosPanel(
       selection: $photoSelection,
       maxSelectionCount: request.maxSelectionCount,
+      encoding: request.pick.encoding,
       onBack: backToMenu
     )
     .frame(width: size.width - inset * 2, height: height)
@@ -337,7 +374,7 @@ private struct PromptInputAddMenuOverlay: View {
 
   private func deliverPhotos() {
     guard let photosRequest, photoSelection.isEmpty == false else { return }
-    PromptInputPhotoLoader.deliver(photoSelection, to: photosRequest.onPick)
+    photosRequest.pick.deliver(photoSelection)
     photoSelection = []
   }
 
@@ -360,6 +397,7 @@ private struct PromptInputAddMenuOverlay: View {
 private struct PromptInputPhotosPanel: View {
   @Binding var selection: [PhotosPickerItem]
   let maxSelectionCount: Int
+  let encoding: PhotosPickerItem.EncodingDisambiguationPolicy
   let onBack: () -> Void
 
   var body: some View {
@@ -367,7 +405,8 @@ private struct PromptInputPhotosPanel: View {
       selection: $selection,
       maxSelectionCount: maxSelectionCount,
       selectionBehavior: .continuousAndOrdered,
-      matching: .images
+      matching: .images,
+      preferredItemEncoding: encoding
     ) {
       Text("Photos")
     }

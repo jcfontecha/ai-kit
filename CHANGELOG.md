@@ -41,7 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `promptInputAddMenu { … }`: the menu the composer's `+` button opens. On iOS it's a glass panel
   drawn over the keyboard.
 - `PromptInputPhotosButton`: a `+` menu item that turns the menu into a photo panel over the
-  keyboard and hands back the photos picked.
+  keyboard and hands back the photos picked. `onPickItems` hands back the picker's own items, for a host
+  that keeps the photos' files.
+- `promptInputSendLabel(_:)`: a word on the composer's send button in place of its arrow.
 - `promptInputModelPicker(_:selection:)`: model and reasoning-level picker in the composer.
 - `promptInputDictation(_:)`: a microphone in the composer that dictates with any
   `TranscriptionModel`. Tap it to talk hands-free, then stop to put the text in the field or send
