@@ -100,11 +100,14 @@ public struct ChatTheme: Sendable {
     /// Whether a picture keeps its own shape at this height, between 9:16 and 16:9 (`true`), or fills a
     /// square (`false`, the default).
     public var keepsShape: Bool
+    /// Whether a sent picture that is only a web address is fetched and drawn, rather than shown as an icon.
+    public var loadsLinks: Bool
 
-    public init(height: CGFloat = 52, cornerRadius: CGFloat = 10, keepsShape: Bool = false) {
+    public init(height: CGFloat = 52, cornerRadius: CGFloat = 10, keepsShape: Bool = false, loadsLinks: Bool = false) {
       self.height = height
       self.cornerRadius = cornerRadius
       self.keepsShape = keepsShape
+      self.loadsLinks = loadsLinks
     }
   }
 

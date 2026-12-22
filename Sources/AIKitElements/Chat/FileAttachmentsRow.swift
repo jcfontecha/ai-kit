@@ -43,6 +43,8 @@ public struct FileAttachmentPreview: View {
   public var cornerRadius: CGFloat
   /// Whether a picture keeps its own shape, `size` tall, rather than filling a square.
   public var keepsShape: Bool
+  /// Whether a picture that is only a web address is fetched, rather than shown as an icon.
+  public var loadsLinks: Bool
 
   @Environment(\.displayScale) private var displayScale
   @State private var thumbnail: CGImage?
@@ -51,12 +53,14 @@ public struct FileAttachmentPreview: View {
     attachment: ChatFilePart,
     size: CGFloat = 52,
     cornerRadius: CGFloat = 10,
-    keepsShape: Bool = false
+    keepsShape: Bool = false,
+    loadsLinks: Bool = false
   ) {
     self.attachment = attachment
     self.size = size
     self.cornerRadius = cornerRadius
     self.keepsShape = keepsShape
+    self.loadsLinks = loadsLinks
   }
 
   /// Tall until the picture is read, as most pictures from a phone are.
@@ -121,8 +125,11 @@ public struct FileAttachmentPreview: View {
 
     let maxPixelSize = thumbnailMaxPixelSize
     let key = thumbnailCacheKey
+    let loadsLinks = loadsLinks
     let created = await Task.detached(priority: .utility) { () -> CGImage? in
-      guard let data = attachmentDataForThumbnail(attachment: attachment) else { return nil }
+      var data = attachmentDataForThumbnail(attachment: attachment)
+      if data == nil, loadsLinks, case .url(let url) = attachment.data { data = try? await URLSession.shared.data(from: url).0 }
+      guard let data else { return nil }
       return makeThumbnailCGImage(from: data, maxPixelSize: maxPixelSize)
     }.value
 
@@ -139,19 +146,22 @@ public struct FileAttachmentPreviewRow: View {
   public var cornerRadius: CGFloat
   public var alignment: HorizontalAlignment
   public var keepsShape: Bool
+  public var loadsLinks: Bool
 
   public init(
     attachments: [ChatFilePart],
     size: CGFloat = 52,
     cornerRadius: CGFloat = 10,
     alignment: HorizontalAlignment = .leading,
-    keepsShape: Bool = false
+    keepsShape: Bool = false,
+    loadsLinks: Bool = false
   ) {
     self.attachments = attachments
     self.size = size
     self.cornerRadius = cornerRadius
     self.alignment = alignment
     self.keepsShape = keepsShape
+    self.loadsLinks = loadsLinks
   }
 
   public var body: some View {
@@ -159,7 +169,7 @@ public struct FileAttachmentPreviewRow: View {
       HStack(spacing: 8) {
         if alignment == .trailing { Spacer(minLength: 0) }
         ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
-          FileAttachmentPreview(attachment: attachment, size: size, cornerRadius: cornerRadius, keepsShape: keepsShape)
+          FileAttachmentPreview(attachment: attachment, size: size, cornerRadius: cornerRadius, keepsShape: keepsShape, loadsLinks: loadsLinks)
         }
         if alignment == .leading { Spacer(minLength: 0) }
       }
@@ -169,7 +179,7 @@ public struct FileAttachmentPreviewRow: View {
         HStack(spacing: 8) {
           if alignment == .trailing { Spacer(minLength: 0) }
           ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
-            FileAttachmentPreview(attachment: attachment, size: size, cornerRadius: cornerRadius, keepsShape: keepsShape)
+            FileAttachmentPreview(attachment: attachment, size: size, cornerRadius: cornerRadius, keepsShape: keepsShape, loadsLinks: loadsLinks)
           }
           if alignment == .leading { Spacer(minLength: 0) }
         }

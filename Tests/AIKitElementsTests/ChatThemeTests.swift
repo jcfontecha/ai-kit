@@ -27,5 +27,6 @@ final class ChatThemeTests: XCTestCase {
     XCTAssertEqual(bubble.padding.leading, 12)
     XCTAssertEqual(message.pictures.height, 52)
     XCTAssertFalse(message.pictures.keepsShape)
+    XCTAssertFalse(message.pictures.loadsLinks)
   }
 }
