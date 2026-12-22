@@ -343,6 +343,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     let previousOffsetY = collectionView.contentOffset.y
 
     self.hostEnvironment = environment
+    collectionView.topEdgeEffect.style = environment.conversationSoftensTopEdge ? .soft : .automatic
     self.messageView = messageView
     self.totalDisplayCount = totalDisplayCount
     self.showsScrollButton = showsScrollButton

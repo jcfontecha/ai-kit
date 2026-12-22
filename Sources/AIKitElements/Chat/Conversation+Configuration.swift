@@ -20,6 +20,17 @@ private struct ConversationTopOverlayHeightKey: EnvironmentKey {
   static let defaultValue: CGFloat = 0
 }
 
+private struct ConversationSoftensTopEdgeKey: EnvironmentKey {
+  static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+  var conversationSoftensTopEdge: Bool {
+    get { self[ConversationSoftensTopEdgeKey.self] }
+    set { self[ConversationSoftensTopEdgeKey.self] = newValue }
+  }
+}
+
 public extension EnvironmentValues {
   var conversationBottomOverlayHeight: CGFloat {
     get { self[ConversationBottomOverlayHeightKey.self] }
@@ -73,5 +84,12 @@ public extension View {
 
   func conversationTopOverlayHeight(_ height: CGFloat) -> some View {
     environment(\.conversationTopOverlayHeight, height)
+  }
+
+  /// Gives an iPhone or iPad conversation the system's soft scroll edge under the bar above it, as it has over the
+  /// composer. Without it the system chooses, which under a short bar of its own is a line. SwiftUI's
+  /// `scrollEdgeEffectStyle(_:for:)` doesn't reach the UIKit scroll view the conversation is in.
+  func conversationSoftensTopEdge(_ softens: Bool = true) -> some View {
+    environment(\.conversationSoftensTopEdge, softens)
   }
 }
