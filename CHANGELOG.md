@@ -82,6 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer (videos, pictures, a button to connect an account). They never fold into a completed turn's
   `Worked for …` disclosure; they stay with the final response, under the fold's header, in the order they came.
 
+- `conversationWorkLine(_:)`: shows a turn's work as one plain line with a circular loader, its words changing
+  in place, and nothing left of it once the reply is written. Tool calls and reasoning aren't drawn; a call
+  waiting for approval still is. Off by default.
 - `ClaudeCodeTransport(permissionMode:)`: Claude Code's `--permission-mode`. In `auto` Claude Code reviews
   actions itself instead of asking about each.
 

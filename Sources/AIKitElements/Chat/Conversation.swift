@@ -28,6 +28,7 @@ public struct Conversation<MessageView: View>: View {
   @Environment(\.conversationDebugOverlayEnabled) private var debugOverlayEnabled
   @Environment(\.conversationTopOverlayHeight) private var topOverlayHeight
   @Environment(\.conversationScrollToLatestRequest) private var scrollToLatestRequest
+  @Environment(\.conversationWorkLine) private var workLine
 
   #if !os(iOS)
   @State private var position = ScrollPosition(edge: .bottom)
@@ -60,7 +61,7 @@ public struct Conversation<MessageView: View>: View {
   }
 
   public var body: some View {
-    let displayMessages = Self.filteredDisplayMessages(messages)
+    let displayMessages = displayMessages
     let visibleMessages = Array(displayMessages.suffix(min(scroller.visibleCount, displayMessages.count)))
     let rows = visibleMessages.map { message in
       ConversationScrollRow(id: message.id, isAnchor: anchorsNewUserMessagesToTop && message.role == .user)
@@ -79,7 +80,7 @@ public struct Conversation<MessageView: View>: View {
         safeAreaGlobalFrame: safeAreaGlobalFrame,
         showsScrollButton: showsScrollButton,
         scrollToLatestRequest: scrollToLatestRequest.wrappedValue,
-        messageView: messageView
+        messageView: { row($0) }
       )
       .ignoresSafeArea(.container, edges: [.top, .bottom])
 
@@ -121,7 +122,7 @@ public struct Conversation<MessageView: View>: View {
         VStack(alignment: .leading, spacing: 0) {
           LazyVStack(alignment: .leading, spacing: theme.spacing.messageRow) {
             ForEach(visibleMessages) { message in
-              messageView(message)
+              row(message)
                 .id(message.id)
                 .onGeometryChange(for: CGFloat.self) { proxy in
                   proxy.frame(in: .scrollView).minY
@@ -255,8 +256,19 @@ public struct Conversation<MessageView: View>: View {
   }
   #endif
 
-  private static func filteredDisplayMessages(_ messages: [ChatMessage]) -> [ChatMessage] {
-    messages.filter { $0.role != .system }
+  private var displayMessages: [ChatMessage] {
+    let shown = messages.filter { $0.role != .system }
+    guard let workLine else { return shown }
+    return ConversationWorkLine.displayMessages(shown, status: status, words: workLine.words)
+  }
+
+  @ViewBuilder
+  private func row(_ message: ChatMessage) -> some View {
+    if let words = ConversationWorkLine.words(of: message) {
+      ConversationWorkLineView(words: words)
+    } else {
+      messageView(message)
+    }
   }
 
   #if DEBUG
@@ -301,7 +313,6 @@ public struct Conversation<MessageView: View>: View {
   private func debugStateString() -> String {
     let core = scroller.core
     let geometry = core.geometry
-    let displayMessages = Self.filteredDisplayMessages(messages)
 
     return [
       "AIKitElements.Conversation debug",

@@ -296,15 +296,9 @@ struct PromptInputTurn: ViewModifier {
 /// A turning arc, for a control waiting on the transcription.
 struct PromptInputDictationSpinner: View {
   var body: some View {
-    TimelineView(.animation) { timeline in
-      let turn = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.8) / 0.8
-      Circle()
-        .trim(from: 0, to: 0.7)
-        .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
-        .rotationEffect(.degrees(turn * 360))
-    }
-    .frame(width: 15, height: 15)
-    .accessibilityLabel("Transcribing")
+    CircularLoader()
+      .accessibilityElement()
+      .accessibilityLabel("Transcribing")
   }
 }
 
