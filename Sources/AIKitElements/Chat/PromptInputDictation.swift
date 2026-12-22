@@ -36,6 +36,23 @@ enum PromptInputDictationOutcome: Equatable {
   case send
 }
 
+/// The field a dictation was started in, where its text goes whatever has taken the composer since.
+enum PromptInputDictationDestination: Equatable {
+  case draft
+  /// The typed answer to one question of a request.
+  case question(id: String, requestID: String)
+
+  init(question: AskUserQuestion?, in request: AskUserQuestionRequest?) {
+    if let question, let request { self = .question(id: question.id, requestID: request.id) } else { self = .draft }
+  }
+
+  /// The question it was started in, while `request` still asks it.
+  func question(in request: AskUserQuestionRequest?) -> AskUserQuestion? {
+    guard case .question(let id, let requestID) = self, let request, request.id == requestID else { return nil }
+    return request.questions.first { $0.id == id }
+  }
+}
+
 /// A dictation in the composer: the microphone recording, how loud it is, and its transcription.
 @MainActor
 @Observable
@@ -49,6 +66,7 @@ final class PromptInputDictation {
   }
 
   private(set) var phase: Phase = .idle
+  private(set) var destination = PromptInputDictationDestination.draft
   /// The finger that started the recording is still down past the hold delay: letting go sends.
   var isHolding = false
   /// Holding, the finger is over the composer's left half: letting go cancels.
@@ -71,8 +89,8 @@ final class PromptInputDictation {
 
   var isActive: Bool { phase != .idle }
 
-  /// Starts recording. The microphone permission must already be granted.
-  func start() throws {
+  /// Starts recording for `destination`. The microphone permission must already be granted.
+  func start(for destination: PromptInputDictationDestination) throws {
     guard phase == .idle else { return }
     #if os(iOS)
     let session = AVAudioSession.sharedInstance()
@@ -99,6 +117,7 @@ final class PromptInputDictation {
     self.recorder = recorder
     levels = []
     newestLevelDate = Date()
+    self.destination = destination
     phase = .recording
     meterTask = Task { [weak self] in
       while Task.isCancelled == false {
@@ -296,15 +315,9 @@ struct PromptInputTurn: ViewModifier {
 /// A turning arc, for a control waiting on the transcription.
 struct PromptInputDictationSpinner: View {
   var body: some View {
-    TimelineView(.animation) { timeline in
-      let turn = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.8) / 0.8
-      Circle()
-        .trim(from: 0, to: 0.7)
-        .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
-        .rotationEffect(.degrees(turn * 360))
-    }
-    .frame(width: 15, height: 15)
-    .accessibilityLabel("Transcribing")
+    CircularLoader()
+      .accessibilityElement()
+      .accessibilityLabel("Transcribing")
   }
 }
 

@@ -82,6 +82,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer (videos, pictures, a button to connect an account). They never fold into a completed turn's
   `Worked for …` disclosure; they stay with the final response, under the fold's header, in the order they came.
 
+- `ChatTheme.ComposerTheme.surface`, `size` and `questionStyle`: a composer that sits in a glass sheet can be one flat
+  color (`.fill`) at its full width, with larger controls (`.large`), and ask a question as the question and its
+  answers alone (`.plain`). The defaults (`.glass`, `.regular`, `.detailed`) are the composer as it was.
+- `AskUserQuestion.Option.picture`: a picture of the answer, shown before its words.
+  `AskUserQuestion.customAnswerPlaceholder`: what the empty field says while it can answer.
+- `ChatTheme.BubbleTheme.cornerRadius` and `padding`, and `ChatTheme.MessageTheme.pictures`: how a sent message's
+  bubble and pictures are shaped. A picture can keep its own shape (`keepsShape`) instead of filling a square, and one
+  that is only a web address can be fetched and drawn (`loadsLinks`) instead of showing as an icon.
+- `conversationAnchorsNewUserMessagesToTop(_:peek:)`: how much of the conversation stays in view above a message just
+  sent. 64 points, as it was, unless given.
+- `conversationSoftensTopEdge(_:)`: gives an iPhone or iPad conversation the system's soft scroll edge at its top.
+- `conversationWorkLine(_:)`: shows a turn's work as one plain line with a circular loader, its words changing
+  in place, and nothing left of it once the reply is written. Tool calls and reasoning aren't drawn; a call
+  waiting for approval still is. Off by default.
 - `ClaudeCodeTransport(permissionMode:)`: Claude Code's `--permission-mode`. In `auto` Claude Code reviews
   actions itself instead of asking about each.
 
@@ -136,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A reply's row on iPhone and iPad grows with its words as they arrive and wrap, instead of cutting them off or
+  running up into the row above.
 - The Mac composer no longer cuts off the ends of its lines, or shows a scroll bar beside text that fits on a
   Mac set to always show scroll bars.
 - A turn that is stopped, disconnects or fails leaves its open text and reasoning finished where they stopped,

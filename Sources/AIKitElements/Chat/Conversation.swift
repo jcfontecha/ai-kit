@@ -25,9 +25,11 @@ public struct Conversation<MessageView: View>: View {
   @Environment(\.conversationBottomOverlayHeight) private var bottomOverlayHeight
   @Environment(\.conversationShowsScrollButton) private var showsScrollButton
   @Environment(\.conversationAnchorsNewUserMessagesToTop) private var anchorsNewUserMessagesToTop
+  @Environment(\.conversationPreviousItemPeek) private var previousItemPeek
   @Environment(\.conversationDebugOverlayEnabled) private var debugOverlayEnabled
   @Environment(\.conversationTopOverlayHeight) private var topOverlayHeight
   @Environment(\.conversationScrollToLatestRequest) private var scrollToLatestRequest
+  @Environment(\.conversationWorkLine) private var workLine
 
   #if !os(iOS)
   @State private var position = ScrollPosition(edge: .bottom)
@@ -60,7 +62,7 @@ public struct Conversation<MessageView: View>: View {
   }
 
   public var body: some View {
-    let displayMessages = Self.filteredDisplayMessages(messages)
+    let displayMessages = displayMessages
     let visibleMessages = Array(displayMessages.suffix(min(scroller.visibleCount, displayMessages.count)))
     let rows = visibleMessages.map { message in
       ConversationScrollRow(id: message.id, isAnchor: anchorsNewUserMessagesToTop && message.role == .user)
@@ -79,7 +81,7 @@ public struct Conversation<MessageView: View>: View {
         safeAreaGlobalFrame: safeAreaGlobalFrame,
         showsScrollButton: showsScrollButton,
         scrollToLatestRequest: scrollToLatestRequest.wrappedValue,
-        messageView: messageView
+        messageView: { row($0) }
       )
       .ignoresSafeArea(.container, edges: [.top, .bottom])
 
@@ -121,7 +123,7 @@ public struct Conversation<MessageView: View>: View {
         VStack(alignment: .leading, spacing: 0) {
           LazyVStack(alignment: .leading, spacing: theme.spacing.messageRow) {
             ForEach(visibleMessages) { message in
-              messageView(message)
+              row(message)
                 .id(message.id)
                 .onGeometryChange(for: CGFloat.self) { proxy in
                   proxy.frame(in: .scrollView).minY
@@ -183,6 +185,7 @@ public struct Conversation<MessageView: View>: View {
         apply(scroller.scrollPhase(Self.mapScrollPhase(newPhase)), proxy: proxy)
       }
       .scrollEdgeEffectStyle(.soft, for: .bottom)
+      .onChange(of: previousItemPeek, initial: true) { _, peek in scroller.core.previousItemPeek = peek }
       .onAppear {
         apply(scroller.appear(rows: rows), proxy: proxy)
       }
@@ -255,8 +258,19 @@ public struct Conversation<MessageView: View>: View {
   }
   #endif
 
-  private static func filteredDisplayMessages(_ messages: [ChatMessage]) -> [ChatMessage] {
-    messages.filter { $0.role != .system }
+  private var displayMessages: [ChatMessage] {
+    let shown = messages.filter { $0.role != .system }
+    guard let workLine else { return shown }
+    return ConversationWorkLine.displayMessages(shown, status: status, words: workLine.words)
+  }
+
+  @ViewBuilder
+  private func row(_ message: ChatMessage) -> some View {
+    if let words = ConversationWorkLine.words(of: message) {
+      ConversationWorkLineView(words: words)
+    } else {
+      messageView(message)
+    }
   }
 
   #if DEBUG
@@ -301,7 +315,6 @@ public struct Conversation<MessageView: View>: View {
   private func debugStateString() -> String {
     let core = scroller.core
     let geometry = core.geometry
-    let displayMessages = Self.filteredDisplayMessages(messages)
 
     return [
       "AIKitElements.Conversation debug",
@@ -329,6 +342,9 @@ public struct Conversation<MessageView: View>: View {
     @Environment(\.conversationOnEditUserMessage) private var onEditUserMessage
     @Environment(\.conversationUserMessageQuotes) private var userMessageQuotes
     @Environment(\.conversationTextSelection) private var textSelection
+    @Environment(\.chatTheme) private var chatTheme
+
+    private var pictures: ChatTheme.PictureTheme { chatTheme.message.pictures }
 
     /// With selectable words, Edit is in their edit menu instead of a long-press menu.
     private var showsMessageMenu: Bool {
@@ -346,7 +362,9 @@ public struct Conversation<MessageView: View>: View {
           Spacer(minLength: 24)
           VStack(alignment: .trailing, spacing: 8) {
             if userAttachments(message).isEmpty == false {
-              FileAttachmentPreviewRow(attachments: userAttachments(message), alignment: .trailing)
+              FileAttachmentPreviewRow(
+                attachments: userAttachments(message), size: pictures.height, cornerRadius: pictures.cornerRadius,
+                alignment: .trailing, keepsShape: pictures.keepsShape, loadsLinks: pictures.loadsLinks)
             }
             ForEach(Array((userMessageQuotes?(message) ?? []).enumerated()), id: \.offset) { _, quote in
               UserMessageQuoteCard(quote: quote)

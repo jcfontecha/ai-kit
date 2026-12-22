@@ -57,13 +57,11 @@ final class ConversationScroller {
 
   func resolveAnchorPlacement(
     rowContentMinY: CGFloat,
-    contentHeight: CGFloat,
-    peek: CGFloat = ConversationScrollerConstants.previousItemPeek
+    contentHeight: CGFloat
   ) -> CGFloat? {
     let target = core.resolveAnchorPlacement(
       rowContentMinY: rowContentMinY,
-      contentHeight: contentHeight,
-      peek: peek
+      contentHeight: contentHeight
     )
     syncMirrors()
     return target

@@ -78,6 +78,17 @@ private final class ConversationMessageCell: UICollectionViewCell {
   }
 
   func configure(rootView: AnyView, parent: UIViewController) {
+    // The row follows its content's height at the width it has, whatever makes it grow. Until the row catches up, the
+    // content runs over its bottom edge and never up into the row above.
+    let rootView = AnyView(
+      rootView
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] height in
+          guard let self, abs(height - bounds.height) > 0.5 else { return }
+          invalidateIntrinsicContentSize()
+        }
+        .frame(minHeight: 0, alignment: .top)
+    )
     if let hostingController {
       if hostParent !== parent {
         hostingController.willMove(toParent: nil)
@@ -114,6 +125,19 @@ private final class ConversationMessageCell: UICollectionViewCell {
 
     self.hostingController = controller
     self.hostParent = parent
+  }
+
+  /// The hosted view's own size is the one it would have with all the width it wants, so it says nothing when words
+  /// wrap onto another line. The row is measured at the width it has.
+  override func preferredLayoutAttributesFitting(
+    _ layoutAttributes: UICollectionViewLayoutAttributes
+  ) -> UICollectionViewLayoutAttributes {
+    let fitting = super.preferredLayoutAttributesFitting(layoutAttributes)
+    guard let hostingController else { return fitting }
+    fitting.size.width = layoutAttributes.size.width
+    fitting.size.height = hostingController.sizeThatFits(
+      in: CGSize(width: layoutAttributes.size.width, height: .greatestFiniteMagnitude)).height
+    return fitting
   }
 
   func detachIfNeeded() {
@@ -330,6 +354,8 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     let previousOffsetY = collectionView.contentOffset.y
 
     self.hostEnvironment = environment
+    collectionView.topEdgeEffect.style = environment.conversationSoftensTopEdge ? .soft : .automatic
+    scroller.core.previousItemPeek = environment.conversationPreviousItemPeek
     self.messageView = messageView
     self.totalDisplayCount = totalDisplayCount
     self.showsScrollButton = showsScrollButton
@@ -605,8 +631,8 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
         syncCoreGeometryFromCollectionView()
       }
 
-    case .toAnchorRow(let id, let peek, let animated):
-      executeAnchorToRow(id: id, peek: peek, animated: animated)
+    case .toAnchorRow(let id, _, let animated):
+      executeAnchorToRow(id: id, animated: animated)
 
     case .preserveRowOffset(let id):
       guard let indexPath = dataSource.indexPath(for: id) else { return }
@@ -657,7 +683,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     }
   }
 
-  private func executeAnchorToRow(id: String, peek: CGFloat, animated: Bool) {
+  private func executeAnchorToRow(id: String, animated: Bool) {
     guard let indexPath = dataSource.indexPath(for: id) else { return }
     performProgrammaticUpdate {
       let startingOffsetY = collectionView.contentOffset.y
@@ -728,8 +754,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
       let contentHeight = collectionView.contentSize.height
       guard let targetOffsetY = scroller.resolveAnchorPlacement(
         rowContentMinY: rowMinY,
-        contentHeight: contentHeight,
-        peek: peek
+        contentHeight: contentHeight
       ) else {
         collectionView.contentOffset = CGPoint(x: 0, y: startingOffsetY)
         CATransaction.commit()
@@ -737,7 +762,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
       }
 
       applyContentInsetsFromCore()
-      // Settle the final target viewport so the 64pt peeking row above
+      // Settle the final target viewport so the peeking row above
       // `indexPath` is also measured with its real height before gliding.
       collectionView.contentOffset = CGPoint(x: 0, y: targetOffsetY)
       collectionView.layoutIfNeeded()
@@ -746,8 +771,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
       if let settledAttrs = collectionView.layoutAttributesForItem(at: indexPath),
          let resolved = scroller.resolveAnchorPlacement(
            rowContentMinY: settledAttrs.frame.minY,
-           contentHeight: collectionView.contentSize.height,
-           peek: peek
+           contentHeight: collectionView.contentSize.height
          ) {
         applyContentInsetsFromCore()
         finalTargetOffsetY = resolved

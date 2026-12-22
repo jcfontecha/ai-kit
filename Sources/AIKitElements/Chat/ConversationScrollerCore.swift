@@ -76,6 +76,9 @@ struct ConversationScrollerCore {
   /// instead of SwiftUI's estimate-then-correct flow.
   var usesSynchronousLayout: Bool = false
 
+  /// How much of the previous turn stays in view above a newly anchored row.
+  var previousItemPeek: CGFloat = ConversationScrollerConstants.previousItemPeek
+
   var mode: ConversationScrollMode = .followingBottom
   var spacerHeight: CGFloat = 0
   var geometry = ConversationScrollGeometry()
@@ -350,7 +353,7 @@ struct ConversationScrollerCore {
   // sheet demo: the anchored row converged exactly topInset below the line).
   mutating func handleAnchorRowFrame(viewportTop: CGFloat) -> ConversationScrollCommand? {
     guard mode == .anchoredToMessage, anchoredRowID != nil else { return nil }
-    let readingLine = K.previousItemPeek
+    let readingLine = previousItemPeek
     let delta = viewportTop - readingLine
     guard abs(delta) > K.positionEpsilon else {
       if let target = anchoredTargetOffset { updateSpacer(forTargetOffset: target) }
@@ -460,12 +463,11 @@ struct ConversationScrollerCore {
   /// pass after UIKit has laid out the anchored row.
   mutating func resolveAnchorPlacement(
     rowContentMinY: CGFloat,
-    contentHeight: CGFloat,
-    peek: CGFloat = ConversationScrollerConstants.previousItemPeek
+    contentHeight: CGFloat
   ) -> CGFloat? {
     guard mode == .anchoredToMessage, anchoredRowID != nil else { return nil }
     endMarkerContentMaxY = contentHeight
-    let target = max(minOffsetY, rowContentMinY - geometry.topInset - peek)
+    let target = max(minOffsetY, rowContentMinY - geometry.topInset - previousItemPeek)
     anchoredTargetOffset = target
     updateSpacer(forTargetOffset: target)
     return target
@@ -494,7 +496,7 @@ struct ConversationScrollerCore {
       anchoredRowID = id
       anchoredTargetOffset = nil
       mode = .anchoredToMessage
-      return .toAnchorRow(id: id, peek: K.previousItemPeek, animated: true)
+      return .toAnchorRow(id: id, peek: previousItemPeek, animated: true)
     }
 
     // First placement is an estimate: the new anchor lands one row gap below
@@ -504,7 +506,7 @@ struct ConversationScrollerCore {
     // inset-adjusted content edge — same space as handleAnchorRowFrame).
     // handleAnchorRowFrame corrects the residual once the row lays out.
     let estimatedRowTop = endMarkerContentMaxY - bottomContentPadding + rowGap
-    let readingLine = K.previousItemPeek
+    let readingLine = previousItemPeek
     let estimatedTarget = max(0, estimatedRowTop - geometry.topInset - readingLine)
     anchoredRowID = id
     anchoredTargetOffset = estimatedTarget

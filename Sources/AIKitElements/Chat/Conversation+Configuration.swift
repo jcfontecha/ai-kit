@@ -20,6 +20,26 @@ private struct ConversationTopOverlayHeightKey: EnvironmentKey {
   static let defaultValue: CGFloat = 0
 }
 
+private struct ConversationSoftensTopEdgeKey: EnvironmentKey {
+  static let defaultValue: Bool = false
+}
+
+private struct ConversationPreviousItemPeekKey: EnvironmentKey {
+  static let defaultValue: CGFloat = ConversationScrollerConstants.previousItemPeek
+}
+
+extension EnvironmentValues {
+  var conversationPreviousItemPeek: CGFloat {
+    get { self[ConversationPreviousItemPeekKey.self] }
+    set { self[ConversationPreviousItemPeekKey.self] = newValue }
+  }
+
+  var conversationSoftensTopEdge: Bool {
+    get { self[ConversationSoftensTopEdgeKey.self] }
+    set { self[ConversationSoftensTopEdgeKey.self] = newValue }
+  }
+}
+
 public extension EnvironmentValues {
   var conversationBottomOverlayHeight: CGFloat {
     get { self[ConversationBottomOverlayHeightKey.self] }
@@ -63,8 +83,11 @@ public extension View {
     environment(\.conversationShowsScrollButton, shows)
   }
 
-  func conversationAnchorsNewUserMessagesToTop(_ enabled: Bool) -> some View {
+  /// Scrolls a message to the top as it is sent, with room below it for the reply.
+  /// - Parameter peek: How much of the conversation before it stays in view above it. A short sheet has none to spare.
+  func conversationAnchorsNewUserMessagesToTop(_ enabled: Bool, peek: CGFloat = 64) -> some View {
     environment(\.conversationAnchorsNewUserMessagesToTop, enabled)
+      .environment(\.conversationPreviousItemPeek, peek)
   }
 
   func conversationDebugOverlayEnabled(_ enabled: Bool) -> some View {
@@ -73,5 +96,12 @@ public extension View {
 
   func conversationTopOverlayHeight(_ height: CGFloat) -> some View {
     environment(\.conversationTopOverlayHeight, height)
+  }
+
+  /// Gives an iPhone or iPad conversation the system's soft scroll edge under the bar above it, as it has over the
+  /// composer. Without it the system chooses, which under a short bar of its own is a line. SwiftUI's
+  /// `scrollEdgeEffectStyle(_:for:)` doesn't reach the UIKit scroll view the conversation is in.
+  func conversationSoftensTopEdge(_ softens: Bool = true) -> some View {
+    environment(\.conversationSoftensTopEdge, softens)
   }
 }

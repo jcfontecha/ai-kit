@@ -146,6 +146,20 @@ Conversation(messages: chat.messages, status: chat.status)
   .chatComposer(text: $composerText, status: chat.status, attachments: $attachments, onSend: send, onStop: stop)
 ```
 
+### Work as one line
+
+A reply draws its tool calls and reasoning as rows. For people who don't want to follow the tools, `conversationWorkLine`
+shows all of it as one plain line with a circular loader. The line is there from the moment a message is sent, its words
+change in place, and nothing of it stays once the reply is written. A call waiting for approval still shows.
+
+```swift
+Conversation(messages: chat.messages, status: chat.status)
+  .conversationWorkLine { reply in
+    // `reply` is the answer so far, nil until it has started.
+    words(for: reply)
+  }
+```
+
 ## AssistantMessage
 
 `AssistantMessage` renders interleaved parts (text, reasoning, tools, sources, files).

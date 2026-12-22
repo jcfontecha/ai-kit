@@ -72,6 +72,11 @@ struct PromptInputAttachmentChip: View {
   private static let cornerRadius: CGFloat = 10
 
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.chatTheme) private var chatTheme
+
+  /// A picture is drawn as the theme says, in the open composer. Tucked behind the glass at rest, it's one of the
+  /// row's cards.
+  private var pictures: ChatTheme.PictureTheme { isOpaque ? .init() : chatTheme.message.pictures }
 
   static func width(for attachment: PromptInputAttachment) -> CGFloat {
     showsThumbnail(attachment) ? height : cardWidth
@@ -93,7 +98,10 @@ struct PromptInputAttachmentChip: View {
   var body: some View {
     editable(
       content
-        .frame(width: Self.width(for: attachment), height: Self.height)
+        .frame(
+          width: Self.showsThumbnail(attachment) ? nil : Self.cardWidth,
+          height: Self.showsThumbnail(attachment) ? pictures.height : Self.height
+        )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
     )
@@ -121,7 +129,8 @@ struct PromptInputAttachmentChip: View {
   private var content: some View {
     switch attachment.content {
     case .file(let file) where Self.showsThumbnail(attachment):
-      FileAttachmentPreview(attachment: file, size: Self.height, cornerRadius: Self.cornerRadius)
+      FileAttachmentPreview(
+        attachment: file, size: pictures.height, cornerRadius: pictures.cornerRadius, keepsShape: pictures.keepsShape)
     case .file(let file):
       card {
         HStack(spacing: 8) {
