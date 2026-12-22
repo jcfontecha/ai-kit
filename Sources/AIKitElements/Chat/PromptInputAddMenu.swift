@@ -153,6 +153,8 @@ struct PromptInputAddButton: View {
   /// Dims `+` when there's no menu for it to open.
   static let unavailableOpacity = 0.45
 
+  @Environment(\.chatTheme) private var chatTheme
+
   #if os(iOS)
   /// Handed on to the menu, which is drawn outside this view's hierarchy.
   @Environment(\.self) private var environment
@@ -162,9 +164,9 @@ struct PromptInputAddButton: View {
 
   var body: some View {
     let icon = Image(systemName: "plus")
-      .font(.system(size: PromptInputLayout.glyphSize, weight: .regular))
+      .font(.system(size: chatTheme.composer.metrics.glyphSize, weight: .regular))
       .foregroundStyle(.primary)
-      .frame(width: PromptInputLayout.controlSize, height: PromptInputLayout.controlSize)
+      .frame(width: chatTheme.composer.metrics.controlSize, height: chatTheme.composer.metrics.controlSize)
       .contentShape(.circle)
 
     if let menu {

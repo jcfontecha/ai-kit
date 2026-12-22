@@ -101,17 +101,16 @@ struct ConversationWorkLineView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: 9) {
       CircularLoader()
-        .foregroundStyle(.secondary)
       Text(words)
-        .font(.body)
+        .font(.subheadline)
         .foregroundStyle(.secondary)
         .lineLimit(1)
         .id(words)
         .transition(.opacity)
     }
-    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+    .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
     .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: words)
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.updatesFrequently)
@@ -123,12 +122,16 @@ struct CircularLoader: View {
   var body: some View {
     TimelineView(.animation) { timeline in
       let turn = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.8) / 0.8
-      Circle()
-        .trim(from: 0, to: 0.7)
-        .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
-        .rotationEffect(.degrees(turn * 360))
+      ZStack {
+        Circle().strokeBorder(.primary.opacity(0.13), lineWidth: 1.8)
+        Circle()
+          .inset(by: 0.9)
+          .trim(from: 0, to: 0.25)
+          .stroke(.primary, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+          .rotationEffect(.degrees(turn * 360))
+      }
     }
-    .frame(width: 15, height: 15)
+    .frame(width: 16, height: 16)
     .accessibilityHidden(true)
   }
 }

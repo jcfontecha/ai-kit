@@ -79,13 +79,65 @@ public struct ChatTheme: Sendable {
 
   public struct BubbleTheme: Sendable {
     public var background: Color?
+    public var cornerRadius: CGFloat
+    public var padding: EdgeInsets
 
-    public init(background: Color? = nil) {
+    public init(
+      background: Color? = nil,
+      cornerRadius: CGFloat = 14,
+      padding: EdgeInsets = .init(top: 10, leading: 12, bottom: 10, trailing: 12)
+    ) {
       self.background = background
+      self.cornerRadius = cornerRadius
+      self.padding = padding
+    }
+  }
+
+  /// How a picture sent with a message shows, in the composer and above the message.
+  public struct PictureTheme: Sendable {
+    public var height: CGFloat
+    public var cornerRadius: CGFloat
+    /// Whether a picture keeps its own shape at this height, between 9:16 and 16:9 (`true`), or fills a
+    /// square (`false`, the default).
+    public var keepsShape: Bool
+
+    public init(height: CGFloat = 52, cornerRadius: CGFloat = 10, keepsShape: Bool = false) {
+      self.height = height
+      self.cornerRadius = cornerRadius
+      self.keepsShape = keepsShape
     }
   }
 
   public struct ComposerTheme: Sendable {
+    /// What the composer is drawn on.
+    public enum Surface: Sendable {
+      /// The system's glass, floating over the conversation. At rest it's a pill that stands in from the sides, its
+      /// placeholder centered.
+      case glass
+      /// One flat color with no shadow, for a composer that sits in something made of glass already, such as a
+      /// sheet. At rest it keeps its full width and its placeholder starts where the words will.
+      case fill(Color)
+    }
+
+    /// How large the composer and its controls are.
+    public enum Size: Sendable {
+      case regular
+      /// A taller field whose send and stop fill their place in the corner. On macOS, the same as `regular`.
+      case large
+    }
+
+    /// How the composer asks a question (`promptInputQuestion`).
+    public enum QuestionStyle: Sendable {
+      /// Under a header that folds it away, each answer beside a mark that fills when it's picked.
+      case detailed
+      /// The question and its answers alone, for a question one tap answers. Submit shows once there are words to
+      /// submit, and the microphone until then.
+      case plain
+    }
+
+    public var surface: Surface
+    public var size: Size
+    public var questionStyle: QuestionStyle
     public var sendButton: ControlTheme?
     public var addButton: AddButtonTheme?
     /// Tints the composer's glass.
@@ -102,12 +154,18 @@ public struct ChatTheme: Sendable {
     public var emptySendVisibility: ControlVisibility?
 
     public init(
+      surface: Surface = .glass,
+      size: Size = .regular,
+      questionStyle: QuestionStyle = .detailed,
       sendButton: ControlTheme? = nil,
       addButton: AddButtonTheme? = nil,
       surfaceTint: Color? = nil,
       surfaceIsInteractive: Bool = true,
       emptySendVisibility: ControlVisibility? = nil
     ) {
+      self.surface = surface
+      self.size = size
+      self.questionStyle = questionStyle
       self.sendButton = sendButton
       self.addButton = addButton
       self.surfaceTint = surfaceTint
@@ -118,9 +176,11 @@ public struct ChatTheme: Sendable {
 
   public struct MessageTheme: Sendable {
     public var userBubble: BubbleTheme?
+    public var pictures: PictureTheme
 
-    public init(userBubble: BubbleTheme? = nil) {
+    public init(userBubble: BubbleTheme? = nil, pictures: PictureTheme = .init()) {
       self.userBubble = userBubble
+      self.pictures = pictures
     }
   }
 

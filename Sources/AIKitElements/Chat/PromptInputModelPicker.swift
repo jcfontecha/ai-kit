@@ -98,6 +98,7 @@ struct PromptInputModelLabel: View {
   let controlForeground: Color
   let controlBackground: Color
 
+  @Environment(\.chatTheme) private var chatTheme
   #if os(iOS)
   @State private var isPresented: Bool = false
   /// Handed on to the picker, which is drawn outside this view's hierarchy.
@@ -122,7 +123,7 @@ struct PromptInputModelLabel: View {
       }
       .font(PromptInputModelPickerMetrics.labelFont)
       .padding(.horizontal, 10)
-      .frame(height: PromptInputLayout.controlSize)
+      .frame(height: chatTheme.composer.metrics.controlSize)
       .contentShape(.capsule)
     }
     .menuStyle(.button)

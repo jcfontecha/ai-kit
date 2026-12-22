@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 /// One question the agent puts to the user, answered from the composer.
@@ -7,11 +8,14 @@ public struct AskUserQuestion: Identifiable, Hashable, Sendable {
     public var description: String?
     /// Shown under the option in a monospaced block, such as a code sample or a layout sketch.
     public var preview: String?
+    /// A picture of the answer, shown before its words.
+    public var picture: URL?
 
-    public init(_ label: String, description: String? = nil, preview: String? = nil) {
+    public init(_ label: String, description: String? = nil, preview: String? = nil, picture: URL? = nil) {
       self.label = label
       self.description = description
       self.preview = preview
+      self.picture = picture
     }
   }
 
@@ -31,6 +35,8 @@ public struct AskUserQuestion: Identifiable, Hashable, Sendable {
   public var multiSelect: Bool
   /// Whether the composer's text field can answer instead of the options.
   public var allowsCustomAnswer: Bool
+  /// What the empty text field says while it can answer, instead of "Type your own answer".
+  public var customAnswerPlaceholder: String?
 
   public init(
     id: String,
@@ -38,7 +44,8 @@ public struct AskUserQuestion: Identifiable, Hashable, Sendable {
     question: String,
     options: [Option],
     multiSelect: Bool = false,
-    allowsCustomAnswer: Bool = true
+    allowsCustomAnswer: Bool = true,
+    customAnswerPlaceholder: String? = nil
   ) {
     self.id = id
     self.header = header
@@ -46,6 +53,7 @@ public struct AskUserQuestion: Identifiable, Hashable, Sendable {
     self.options = options
     self.multiSelect = multiSelect
     self.allowsCustomAnswer = allowsCustomAnswer
+    self.customAnswerPlaceholder = customAnswerPlaceholder
   }
 }
 
@@ -197,6 +205,7 @@ struct PromptInputQuestionPanel: View {
   let onDismiss: (() -> Void)?
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.chatTheme) private var chatTheme
   @Namespace private var selectionNamespace
   @State private var bodyHeight: CGFloat = 0
 
@@ -210,7 +219,7 @@ struct PromptInputQuestionPanel: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      headerRow
+      if isPlain { plainHeader } else { headerRow }
       if session.isCollapsed == false {
         ScrollView {
           // A container, so the question leaving and the one arriving can transition together.
@@ -249,7 +258,31 @@ struct PromptInputQuestionPanel: View {
     )
   }
 
+  private var isPlain: Bool { chatTheme.composer.questionStyle == .plain }
+
   // MARK: Header
+
+  /// The question itself, which the way out sits beside.
+  private var plainHeader: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 12) {
+      Text(LocalizedStringKey(question.question))
+        .font(.headline)
+        .foregroundStyle(.primary)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if let onDismiss {
+        Button(action: onDismiss) {
+          Image(systemName: "xmark")
+            .font(.system(size: 15, weight: .regular))
+            .foregroundStyle(.secondary)
+            .frame(width: 28, height: 28)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Dismiss question without answering")
+      }
+    }
+  }
 
   private var headerRow: some View {
     HStack(spacing: 4) {
@@ -306,12 +339,14 @@ struct PromptInputQuestionPanel: View {
 
   private var questionBody: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text(LocalizedStringKey(question.question))
-        .font(.body)
-        .foregroundStyle(.primary)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, optionInset)
+      if isPlain == false {
+        Text(LocalizedStringKey(question.question))
+          .font(.body)
+          .foregroundStyle(.primary)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, optionInset)
+      }
 
       VStack(spacing: 2) {
         ForEach(question.options, id: \.label) { option in
@@ -326,20 +361,28 @@ struct PromptInputQuestionPanel: View {
     return Button {
       onSelect(question, option.label)
     } label: {
-      HStack(alignment: .firstTextBaseline, spacing: 10) {
-        Image(systemName: indicatorSymbol(isSelected: isSelected))
-          .font(.body)
-          .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
-          .contentTransition(.symbolEffect(.replace.downUp))
-          .frame(width: 20)
+      HStack(alignment: option.picture == nil ? .firstTextBaseline : .center, spacing: option.picture == nil ? 10 : 12) {
+        if isPlain == false || question.multiSelect {
+          Image(systemName: indicatorSymbol(isSelected: isSelected))
+            .font(.body)
+            .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+            .contentTransition(.symbolEffect(.replace.downUp))
+            .frame(width: 20)
+        }
+        if let picture = option.picture {
+          AsyncImage(url: picture) { $0.resizable().scaledToFill() } placeholder: { Color.primary.opacity(0.06) }
+            .frame(width: 56, height: 56)
+            .clipShape(.rect(cornerRadius: 12, style: .continuous))
+            .accessibilityHidden(true)
+        }
 
         VStack(alignment: .leading, spacing: 2) {
           Text(option.label)
-            .font(.callout.weight(.medium))
-            .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.primary.opacity(0.8)))
+            .font(isPlain ? .body : .callout.weight(.medium))
+            .foregroundStyle(isPlain || isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.primary.opacity(0.8)))
           if let description = option.description, description != option.label {
             Text(description)
-              .font(.footnote)
+              .font(isPlain ? .subheadline : .footnote)
               .foregroundStyle(.secondary)
           }
           if let preview = option.preview {
@@ -355,7 +398,7 @@ struct PromptInputQuestionPanel: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .padding(.vertical, 9)
+      .padding(.vertical, option.picture == nil ? 9 : 4)
       .padding(.horizontal, optionInset)
       .background {
         if isSelected {

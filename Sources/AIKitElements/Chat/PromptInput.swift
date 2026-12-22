@@ -353,7 +353,8 @@ public struct PromptInputField: View {
   @Environment(\.promptInputCiteRequest) private var citeRequest
   @Environment(\.openURL) private var openURL
 
-  private var controlIconPadding: CGFloat { (PromptInputLayout.circleSize - PromptInputLayout.circleGlyphSize) / 2 }
+  private var metrics: PromptInputMetrics { chatTheme.composer.metrics }
+  private var controlIconPadding: CGFloat { (metrics.circleSize - metrics.circleGlyphSize) / 2 }
   private let focusDelay: Duration = .milliseconds(350)
   /// Past this many lines the full-screen toggle appears.
   private let fullScreenToggleLineThreshold: CGFloat = 3
@@ -425,7 +426,7 @@ public struct PromptInputField: View {
   }
 
   public var body: some View {
-    PromptInputLayout(isExpanded: isExpanded, fillsHeight: isFullScreen, isDictating: isDictating) {
+    PromptInputLayout(isExpanded: isExpanded, fillsHeight: isFullScreen, isDictating: isDictating, metrics: metrics) {
       if editing != nil || showsAttachmentsRow || customHeader.isPresent || questionRequest != nil || citing != nil {
         header
           .disabled(isLocked)
@@ -721,7 +722,7 @@ public struct PromptInputField: View {
             .font(.body)
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: isExpanded ? .leading : .center)
+            .frame(maxWidth: .infinity, alignment: isExpanded || chatTheme.composer.fill != nil ? .leading : .center)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -777,7 +778,7 @@ public struct PromptInputField: View {
   /// Which text the field is bound to: a question's answer, a comment on a quote, or the draft. A new
   /// value replaces the field's text even mid-edit.
   private var fieldTextSource: String {
-    activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id)" }
+    activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id):\(dictationInsertions)" }
       ?? citing.map { "cite:\($0.id)" }
       ?? "draft:\(dictationInsertions)"
   }
@@ -833,7 +834,7 @@ public struct PromptInputField: View {
       Image(systemName: isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
         .font(.system(size: 13, weight: .medium))
         .foregroundStyle(.secondary)
-        .frame(width: PromptInputLayout.toggleSize, height: PromptInputLayout.toggleSize)
+        .frame(width: metrics.toggleSize, height: metrics.toggleSize)
         .contentShape(.rect)
     }
     .buttonStyle(.plain)
@@ -885,18 +886,18 @@ public struct PromptInputField: View {
           ))
       }
     }
-    .frame(width: PromptInputLayout.controlSize, height: PromptInputLayout.controlSize)
+    .frame(width: metrics.controlSize, height: metrics.controlSize)
   }
 
   private var dictationCancelButton: some View {
     let cancels = dictation.cancelsOnRelease
     return Button(action: cancelDictation) {
       Image(systemName: "plus")
-        .font(.system(size: PromptInputLayout.glyphSize, weight: .regular))
+        .font(.system(size: metrics.glyphSize, weight: .regular))
         .rotationEffect(.degrees(45))
         .scaleEffect(0.85)
         .foregroundStyle(cancels ? AnyShapeStyle(Color.red) : AnyShapeStyle(.primary))
-        .frame(width: PromptInputLayout.circleSize + 2, height: PromptInputLayout.circleSize + 2)
+        .frame(width: metrics.circleSize + 2, height: metrics.circleSize + 2)
         .background {
           Circle().fill(cancels ? AnyShapeStyle(Color.red.opacity(0.22)) : AnyShapeStyle(.quaternary))
         }
@@ -914,7 +915,8 @@ public struct PromptInputField: View {
 
   /// The microphone shows where send would, for a new message with no question waiting.
   private var showsMicrophone: Bool {
-    dictationModel != nil && trailingKind == .send && questionRequest == nil && citing == nil
+    dictationModel != nil && trailingKind == .send && citing == nil
+      && (questionRequest == nil || (asksPlainly && activeQuestion?.allowsCustomAnswer == true))
   }
 
   /// The microphone wears the `+` button's color, dimmed with it when `+` has no menu.
@@ -926,6 +928,7 @@ public struct PromptInputField: View {
   /// showing grayed out (`ComposerTheme.emptySendVisibility`). Next, Submit and Attach always show.
   private var showsSendButton: Bool {
     guard isDictating == false else { return false }
+    if questionRequest != nil, asksPlainly { return hasTypedAnswer || activeQuestion?.multiSelect == true }
     if questionRequest != nil || citing != nil || sendEnabled { return true }
     switch chatTheme.composer.emptySendVisibility {
     case .disabled?: return true
@@ -947,10 +950,10 @@ public struct PromptInputField: View {
     let isSending = dictation.phase == .transcribing(.send)
     return ZStack {
       Image(systemName: "mic")
-        .font(.system(size: PromptInputLayout.glyphSize, weight: .regular))
+        .font(.system(size: metrics.glyphSize, weight: .regular))
         .foregroundStyle(.primary)
         #if os(macOS)
-        .frame(width: PromptInputLayout.controlSize, height: PromptInputLayout.controlSize)
+        .frame(width: metrics.controlSize, height: metrics.controlSize)
         .promptInputHoverHighlight()
         #endif
         .scaleEffect(isDictating ? 0.5 : 1)
@@ -960,18 +963,18 @@ public struct PromptInputField: View {
           PromptInputDictationSpinner()
         } else {
           Image(systemName: "arrow.up")
-            .frame(width: PromptInputLayout.circleGlyphSize, height: PromptInputLayout.circleGlyphSize)
+            .frame(width: metrics.circleGlyphSize, height: metrics.circleGlyphSize)
         }
       }
       .foregroundStyle(cancels ? AnyShapeStyle(.primary) : AnyShapeStyle(enabledControlForeground))
-      .frame(width: PromptInputLayout.circleSize, height: PromptInputLayout.circleSize)
+      .frame(width: metrics.circleSize, height: metrics.circleSize)
       .background {
         Circle().fill(cancels ? AnyShapeStyle(.quaternary) : AnyShapeStyle(enabledControlBackground))
       }
       .scaleEffect(isDictating ? 1 : 0.4)
       .opacity(isDictating ? 1 : 0)
     }
-    .frame(width: PromptInputLayout.controlSize, height: PromptInputLayout.controlSize)
+    .frame(width: metrics.controlSize, height: metrics.controlSize)
     .contentShape(.circle)
     .gesture(micGesture)
     .accessibilityRepresentation {
@@ -1001,7 +1004,7 @@ public struct PromptInputField: View {
         }
       }
       .foregroundStyle(.primary)
-      .frame(width: PromptInputLayout.circleSize, height: PromptInputLayout.circleSize)
+      .frame(width: metrics.circleSize, height: metrics.circleSize)
       .background(Circle().fill(.quaternary))
       .contentShape(.circle)
     }
@@ -1128,6 +1131,15 @@ public struct PromptInputField: View {
   /// The transcript goes after the draft; sent, if that's what the dictation was for and anything
   /// was heard.
   private func deliverDictation(_ transcript: String, _ outcome: PromptInputDictationOutcome) {
+    if let activeQuestion {
+      let typed = questionSession.draft(for: activeQuestion).customAnswer
+      let answer = PromptInputDictation.appending(transcript, to: typed)
+      guard answer != typed else { return }
+      questionSession.setCustomAnswer(answer, for: activeQuestion)
+      dictationInsertions += 1
+      if outcome == .send { advanceQuestion() }
+      return
+    }
     let draft = PromptInputDictation.appending(transcript, to: text)
     guard draft != text else { return }
     text = draft
@@ -1251,7 +1263,7 @@ public struct PromptInputField: View {
         controlButton(symbol: "stop.fill", accessibilityLabel: "Stop", action: onStop)
       }
     }
-    .frame(minWidth: PromptInputLayout.controlSize, minHeight: PromptInputLayout.controlSize)
+    .frame(minWidth: metrics.controlSize, minHeight: metrics.controlSize)
   }
 
   /// Send, Next and Submit while answering, or Attach while commenting on a quote. One capsule for
@@ -1270,17 +1282,17 @@ public struct PromptInputField: View {
             .transition(sendLabelTransition)
         } else {
           Image(systemName: "arrow.up")
-            .frame(width: PromptInputLayout.circleGlyphSize, height: PromptInputLayout.circleGlyphSize)
+            .frame(width: metrics.circleGlyphSize, height: metrics.circleGlyphSize)
             .transition(sendLabelTransition)
         }
       }
-      .frame(minWidth: PromptInputLayout.circleSize, minHeight: PromptInputLayout.circleSize)
+      .frame(minWidth: metrics.circleSize, minHeight: metrics.circleSize)
       .foregroundStyle(isEnabled ? AnyShapeStyle(enabledControlForeground) : AnyShapeStyle(.tertiary))
       .background {
         Capsule().fill(isEnabled ? AnyShapeStyle(enabledControlBackground) : AnyShapeStyle(.quaternary))
       }
       // Taps land anywhere in the row's control slot, not just on the drawn circle.
-      .frame(minWidth: PromptInputLayout.controlSize, minHeight: PromptInputLayout.controlSize)
+      .frame(minWidth: metrics.controlSize, minHeight: metrics.controlSize)
       .contentShape(Capsule())
       .animation(.snappy(duration: 0.2), value: isEnabled)
     }
@@ -1290,7 +1302,7 @@ public struct PromptInputField: View {
     .allowsHitTesting(isEnabled || isExpanded)
     // In a lane as wide as the row's controls, so beside the microphone the circle keeps the same
     // gap from the edge as from the bottom.
-    .frame(minWidth: PromptInputLayout.controlSize)
+    .frame(minWidth: metrics.controlSize)
     .transition(.scale(scale: 0.6).combined(with: .opacity))
     .accessibilityLabel(label ?? "Send")
   }
@@ -1318,7 +1330,7 @@ public struct PromptInputField: View {
       Image(systemName: "chevron.left")
         .font(.system(size: 14, weight: .semibold))
         .foregroundStyle(.primary)
-        .frame(width: PromptInputLayout.circleSize, height: PromptInputLayout.circleSize)
+        .frame(width: metrics.circleSize, height: metrics.circleSize)
         .background(Circle().fill(.quaternary))
         .contentShape(Circle())
     }
@@ -1335,7 +1347,7 @@ public struct PromptInputField: View {
   ) -> some View {
     Button(action: action) {
       Image(systemName: symbol)
-        .frame(width: PromptInputLayout.circleGlyphSize, height: PromptInputLayout.circleGlyphSize)
+        .frame(width: metrics.circleGlyphSize, height: metrics.circleGlyphSize)
         .padding(controlIconPadding)
         .foregroundStyle(isEnabled ? AnyShapeStyle(enabledControlForeground) : AnyShapeStyle(.tertiary))
         .background {
@@ -1361,6 +1373,13 @@ public struct PromptInputField: View {
     guard let questionRequest else { return nil }
     let index = questionSession.requestID == questionRequest.id ? questionSession.index : 0
     return questionRequest.questions[min(index, questionRequest.questions.count - 1)]
+  }
+
+  private var asksPlainly: Bool { chatTheme.composer.questionStyle == .plain }
+
+  private var hasTypedAnswer: Bool {
+    guard let activeQuestion else { return false }
+    return questionSession.draft(for: activeQuestion).customAnswer.contains { $0.isWhitespace == false }
   }
 
   private var isLastQuestion: Bool {
@@ -1390,6 +1409,7 @@ public struct PromptInputField: View {
     if citing != nil, questionRequest == nil { return PromptInputCiting.placeholder }
     guard let activeQuestion else { return placeholder }
     if activeQuestion.allowsCustomAnswer == false { return "Choose an option above" }
+    if let placeholder = activeQuestion.customAnswerPlaceholder { return placeholder }
     if activeQuestion.options.isEmpty { return "Type your answer" }
     return "Type your own answer"
   }
@@ -1649,6 +1669,56 @@ private struct PromptInputSlotKey: LayoutValueKey {
   static let defaultValue: PromptInputSlot = .field
 }
 
+/// The composer's measures, by the theme's `ComposerTheme.Size`.
+struct PromptInputMetrics: Equatable {
+  /// A control's slot in the row, which takes its taps.
+  var controlSize: CGFloat
+  /// The circle drawn in a slot: send, stop, dictation's controls.
+  var circleSize: CGFloat
+  /// The symbol inside a circle.
+  var circleGlyphSize: CGFloat
+  /// `+` and the microphone.
+  var glyphSize: CGFloat
+  var waveformHeight: CGFloat
+  var collapsedHeight: CGFloat
+  /// Text sits this far in from the surface edge once expanded.
+  var textInset: CGFloat
+  var textTop: CGFloat
+  var rowHeight: CGFloat
+  /// Controls sit this far in from the surface edge.
+  var controlInset: CGFloat
+  var bottomInset: CGFloat
+  var toggleSize: CGFloat = 28
+  var headerSpacing: CGFloat = 10
+  var rowSpacing: CGFloat = 4
+
+  /// Concentric with the controls in the corners.
+  var surfaceCornerRadius: CGFloat { controlInset + controlSize / 2 }
+
+  #if os(macOS)
+  static let regular = PromptInputMetrics(
+    controlSize: 30, circleSize: 26, circleGlyphSize: 13, glyphSize: 15, waveformHeight: 18, collapsedHeight: 42,
+    textInset: 14, textTop: 12, rowHeight: 38, controlInset: 6, bottomInset: 2)
+  static let large = regular
+  #else
+  static let regular = PromptInputMetrics(
+    controlSize: 36, circleSize: 30, circleGlyphSize: 16, glyphSize: 18, waveformHeight: 22, collapsedHeight: 48,
+    textInset: 16, textTop: 14, rowHeight: 44, controlInset: 6, bottomInset: 2)
+  static let large = PromptInputMetrics(
+    controlSize: 38, circleSize: 38, circleGlyphSize: 18, glyphSize: 19, waveformHeight: 22, collapsedHeight: 54,
+    textInset: 18, textTop: 15, rowHeight: 46, controlInset: 8, bottomInset: 4)
+  #endif
+}
+
+extension ChatTheme.ComposerTheme {
+  var metrics: PromptInputMetrics { size == .large ? .large : .regular }
+
+  /// The flat color the composer is drawn in, when it isn't glass.
+  var fill: Color? {
+    if case .fill(let color) = surface { color } else { nil }
+  }
+}
+
 /// Places the composer's parts in one of its two arrangements. One layout for both — rather than an
 /// `HStack` that becomes a `VStack` — keeps the text view's identity, so focus and the keyboard
 /// survive the change, and lets SwiftUI animate every part from one arrangement to the other.
@@ -1659,45 +1729,7 @@ struct PromptInputLayout: Layout {
   /// that arrangement's bottom row in place: the composer folds down onto it and unfolds from it.
   var isDictating: Bool = false
 
-  #if os(macOS)
-  /// A control's slot in the row, which takes its clicks.
-  static let controlSize: CGFloat = 30
-  /// The circle drawn in a slot: send, stop, dictation's controls.
-  static let circleSize: CGFloat = 26
-  /// The symbol inside a circle.
-  static let circleGlyphSize: CGFloat = 13
-  /// `+` and the microphone.
-  static let glyphSize: CGFloat = 15
-  private static let waveformHeight: CGFloat = 18
-  private static let collapsedHeight: CGFloat = 42
-  /// Text sits this far in from the surface edge once expanded.
-  private static let textInset: CGFloat = 14
-  private static let textTop: CGFloat = 12
-  private static let rowHeight: CGFloat = 38
-  #else
-  /// A control's slot in the row, which takes its taps.
-  static let controlSize: CGFloat = 36
-  /// The circle drawn in a slot: send, stop, dictation's controls.
-  static let circleSize: CGFloat = 30
-  /// The symbol inside a circle.
-  static let circleGlyphSize: CGFloat = 16
-  /// `+` and the microphone.
-  static let glyphSize: CGFloat = 18
-  private static let waveformHeight: CGFloat = 22
-  private static let collapsedHeight: CGFloat = 48
-  /// Text sits this far in from the surface edge once expanded.
-  private static let textInset: CGFloat = 16
-  private static let textTop: CGFloat = 14
-  private static let rowHeight: CGFloat = 44
-  #endif
-  static let toggleSize: CGFloat = 28
-  /// Controls sit this far in from the surface edge.
-  private static let controlInset: CGFloat = 6
-  /// Concentric with the controls in the corners.
-  static let surfaceCornerRadius: CGFloat = controlInset + controlSize / 2
-  private static let headerSpacing: CGFloat = 10
-  private static let rowSpacing: CGFloat = 4
-  private static let bottomInset: CGFloat = 2
+  var metrics: PromptInputMetrics
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let width = proposal.replacingUnspecifiedDimensions().width
@@ -1724,80 +1756,80 @@ struct PromptInputLayout: Layout {
       subviews.first { $0[PromptInputSlotKey.self] == slot }
     }
 
-    let control = Self.controlSize
+    let control = metrics.controlSize
     let hasAdd = subview(.add) != nil
-    let controlLane = Self.controlInset + control + 4
+    let controlLane = metrics.controlInset + control + 4
     // Send is a circle, but answering a question it grows into a labelled pill beside Previous.
     let trailingWidth = max(control, subview(.trailing)?.sizeThatFits(.init(width: nil, height: control)).width ?? control)
-    let trailingLane = Self.controlInset + trailingWidth + 4
+    let trailingLane = metrics.controlInset + trailingWidth + 4
     var frames: [PromptInputSlot: CGRect] = [:]
     let height: CGFloat
 
     if isDictating {
-      height = Self.collapsedHeight
+      height = metrics.collapsedHeight
       let mid = height / 2
-      frames[.add] = CGRect(x: Self.controlInset, y: mid - control / 2, width: control, height: control)
+      frames[.add] = CGRect(x: metrics.controlInset, y: mid - control / 2, width: control, height: control)
       frames[.trailing] = CGRect(
-        x: width - Self.controlInset - trailingWidth,
+        x: width - metrics.controlInset - trailingWidth,
         y: mid - control / 2,
         width: trailingWidth,
         height: control
       )
       frames[.waveform] = CGRect(
         x: controlLane,
-        y: mid - Self.waveformHeight / 2,
+        y: mid - metrics.waveformHeight / 2,
         width: max(0, width - controlLane - trailingLane),
-        height: Self.waveformHeight
+        height: metrics.waveformHeight
       )
       // Hidden underneath, where they'll be when the composer unfolds again.
-      let textWidth = width - Self.textInset * 2
+      let textWidth = width - metrics.textInset * 2
       let fieldHeight = subview(.field)?.sizeThatFits(.init(width: textWidth, height: nil)).height ?? 0
-      frames[.field] = CGRect(x: Self.textInset, y: mid - fieldHeight / 2, width: textWidth, height: fieldHeight)
-      let accessoriesX = hasAdd ? Self.controlInset + control + 2 : Self.textInset - 6
+      frames[.field] = CGRect(x: metrics.textInset, y: mid - fieldHeight / 2, width: textWidth, height: fieldHeight)
+      let accessoriesX = hasAdd ? metrics.controlInset + control + 2 : metrics.textInset - 6
       frames[.accessories] = CGRect(
         x: accessoriesX,
-        y: mid - Self.rowHeight / 2,
+        y: mid - metrics.rowHeight / 2,
         width: max(0, width - accessoriesX - trailingLane),
-        height: Self.rowHeight
+        height: metrics.rowHeight
       )
-      frames[.header] = CGRect(x: Self.textInset, y: 0, width: textWidth, height: 0)
-      frames[.fullScreenToggle] = CGRect(x: width - 10 - Self.toggleSize, y: 8, width: Self.toggleSize, height: Self.toggleSize)
+      frames[.header] = CGRect(x: metrics.textInset, y: 0, width: textWidth, height: 0)
+      frames[.fullScreenToggle] = CGRect(x: width - 10 - metrics.toggleSize, y: 8, width: metrics.toggleSize, height: metrics.toggleSize)
     } else if isExpanded {
-      var y = Self.textTop
+      var y = metrics.textTop
       let hasToggle = subview(.fullScreenToggle) != nil
-      let textWidth = width - Self.textInset * 2
+      let textWidth = width - metrics.textInset * 2
 
       // The full-screen toggle owns the top-right corner; whatever sits first leaves room for it.
-      let besideToggleWidth = textWidth - (hasToggle ? Self.toggleSize : 0)
+      let besideToggleWidth = textWidth - (hasToggle ? metrics.toggleSize : 0)
 
       if let header = subview(.header) {
         let size = header.sizeThatFits(.init(width: besideToggleWidth, height: nil))
-        frames[.header] = CGRect(x: Self.textInset, y: y, width: besideToggleWidth, height: size.height)
-        y += size.height + Self.headerSpacing
+        frames[.header] = CGRect(x: metrics.textInset, y: y, width: besideToggleWidth, height: size.height)
+        y += size.height + metrics.headerSpacing
       }
 
       let fieldWidth = besideToggleWidth
       let measuredField = subview(.field)?.sizeThatFits(.init(width: fieldWidth, height: nil)).height ?? 0
       let fieldHeight: CGFloat
       if fillsHeight, let proposedHeight, proposedHeight.isFinite {
-        fieldHeight = max(proposedHeight - y - Self.rowSpacing - Self.rowHeight - Self.bottomInset, measuredField)
+        fieldHeight = max(proposedHeight - y - metrics.rowSpacing - metrics.rowHeight - metrics.bottomInset, measuredField)
       } else {
         fieldHeight = measuredField
       }
-      frames[.field] = CGRect(x: Self.textInset, y: y, width: fieldWidth, height: fieldHeight)
-      y += fieldHeight + Self.rowSpacing
+      frames[.field] = CGRect(x: metrics.textInset, y: y, width: fieldWidth, height: fieldHeight)
+      y += fieldHeight + metrics.rowSpacing
 
-      let rowMid = y + Self.rowHeight / 2
-      frames[.add] = CGRect(x: Self.controlInset, y: rowMid - control / 2, width: control, height: control)
-      let accessoriesX = hasAdd ? Self.controlInset + control + 2 : Self.textInset - 6
+      let rowMid = y + metrics.rowHeight / 2
+      frames[.add] = CGRect(x: metrics.controlInset, y: rowMid - control / 2, width: control, height: control)
+      let accessoriesX = hasAdd ? metrics.controlInset + control + 2 : metrics.textInset - 6
       frames[.accessories] = CGRect(
         x: accessoriesX,
         y: y,
         width: max(0, width - accessoriesX - trailingLane),
-        height: Self.rowHeight
+        height: metrics.rowHeight
       )
       frames[.trailing] = CGRect(
-        x: width - Self.controlInset - trailingWidth,
+        x: width - metrics.controlInset - trailingWidth,
         y: rowMid - control / 2,
         width: trailingWidth,
         height: control
@@ -1805,50 +1837,50 @@ struct PromptInputLayout: Layout {
       // A dictation's waveform fades out in the bottom row it was recorded in.
       frames[.waveform] = CGRect(
         x: controlLane,
-        y: rowMid - Self.waveformHeight / 2,
+        y: rowMid - metrics.waveformHeight / 2,
         width: max(0, width - controlLane - trailingLane),
-        height: Self.waveformHeight
+        height: metrics.waveformHeight
       )
       frames[.fullScreenToggle] = CGRect(
-        x: width - 10 - Self.toggleSize,
+        x: width - 10 - metrics.toggleSize,
         y: 8,
-        width: Self.toggleSize,
-        height: Self.toggleSize
+        width: metrics.toggleSize,
+        height: metrics.toggleSize
       )
-      height = y + Self.rowHeight + Self.bottomInset
+      height = y + metrics.rowHeight + metrics.bottomInset
     } else {
       // The field spans the space between the lanes, so the placeholder sits centered between the
       // controls, `+` or not. The trailing lane widens when send shows beside the microphone; equal
       // lanes would take that width from both sides and cut a longer placeholder short.
       let fieldWidth = max(0, width - controlLane - trailingLane)
       let fieldHeight = subview(.field)?.sizeThatFits(.init(width: fieldWidth, height: nil)).height ?? 0
-      height = max(Self.collapsedHeight, fieldHeight + 24)
+      height = max(metrics.collapsedHeight, fieldHeight + 24)
       let mid = height / 2
 
       frames[.field] = CGRect(x: controlLane, y: mid - fieldHeight / 2, width: fieldWidth, height: fieldHeight)
-      frames[.add] = CGRect(x: Self.controlInset, y: mid - control / 2, width: control, height: control)
+      frames[.add] = CGRect(x: metrics.controlInset, y: mid - control / 2, width: control, height: control)
       frames[.trailing] = CGRect(
-        x: width - Self.controlInset - trailingWidth,
+        x: width - metrics.controlInset - trailingWidth,
         y: mid - control / 2,
         width: trailingWidth,
         height: control
       )
       frames[.waveform] = CGRect(
         x: controlLane,
-        y: mid - Self.waveformHeight / 2,
+        y: mid - metrics.waveformHeight / 2,
         width: max(0, width - controlLane - trailingLane),
-        height: Self.waveformHeight
+        height: metrics.waveformHeight
       )
       // Hidden while collapsed; parked where they appear so they fade in without travelling.
-      let accessoriesX = hasAdd ? Self.controlInset + control + 2 : Self.textInset - 6
+      let accessoriesX = hasAdd ? metrics.controlInset + control + 2 : metrics.textInset - 6
       frames[.accessories] = CGRect(
         x: accessoriesX,
-        y: mid - Self.rowHeight / 2,
+        y: mid - metrics.rowHeight / 2,
         width: max(0, width - accessoriesX - controlLane),
-        height: Self.rowHeight
+        height: metrics.rowHeight
       )
-      frames[.header] = CGRect(x: Self.textInset, y: 0, width: width - Self.textInset * 2, height: 0)
-      frames[.fullScreenToggle] = CGRect(x: width - 10 - Self.toggleSize, y: 8, width: Self.toggleSize, height: Self.toggleSize)
+      frames[.header] = CGRect(x: metrics.textInset, y: 0, width: width - metrics.textInset * 2, height: 0)
+      frames[.fullScreenToggle] = CGRect(x: width - 10 - metrics.toggleSize, y: 8, width: metrics.toggleSize, height: metrics.toggleSize)
     }
 
     return (subviews.map { frames[$0[PromptInputSlotKey.self]] ?? .zero }, height)
@@ -1870,7 +1902,7 @@ private struct StandardPromptInput: View {
   @Environment(\.promptInputQuestion) private var questionStore
   @Environment(\.promptInputDictationModel) private var dictationModel
 
-  private let cornerRadius = PromptInputLayout.surfaceCornerRadius
+  private var cornerRadius: CGFloat { chatTheme.composer.metrics.surfaceCornerRadius }
   private let bottomInset: CGFloat = 4
 
   /// The resting pill sits this much further in from each side; it widens when it opens.
@@ -1895,7 +1927,7 @@ private struct StandardPromptInput: View {
 
   /// At rest, attachments peek out from behind the composer's top edge.
   private var showsPeek: Bool {
-    configuration.attachments.wrappedValue.isEmpty == false && isExpanded == false
+    chatTheme.composer.fill == nil && configuration.attachments.wrappedValue.isEmpty == false && isExpanded == false
   }
 
   /// The field on the composer's glass. On iOS the glass comes from UIKit: pressed, SwiftUI's
@@ -1903,6 +1935,17 @@ private struct StandardPromptInput: View {
   /// a flash just as the composer finishes opening. UIKit's fades out.
   @ViewBuilder
   private func surface(_ field: some View) -> some View {
+    if let fill = chatTheme.composer.fill {
+      field
+        .clipShape(surfaceShape)
+        .background(fill, in: surfaceShape)
+    } else {
+      glass(field)
+    }
+  }
+
+  @ViewBuilder
+  private func glass(_ field: some View) -> some View {
     #if os(iOS)
     field
       .clipShape(surfaceShape)
@@ -1955,20 +1998,22 @@ private struct StandardPromptInput: View {
       onSend: configuration.onSend,
       onStop: configuration.onStop
     )
-    .environment(\.promptInputSurfaceFocusRequest, surfaceFocusRequest)
+    .environment(\.promptInputSurfaceFocusRequest, chatTheme.composer.fill == nil ? surfaceFocusRequest : nil)
     .onPreferenceChange(PromptInputExpandedKey.self) { fieldIsExpanded = $0 }
     .onPreferenceChange(PromptInputDictationPromptKey.self) { prompt in
       withAnimation(.smooth(duration: 0.3)) { dictationPrompt = prompt }
     })
     // Behind the glass, over the conversation, framed like the surface.
     .background(alignment: .topLeading) {
-      PromptInputAttachmentPeek(
-        attachments: configuration.attachments.wrappedValue,
-        isHidden: isExpanded,
-        onTap: { surfaceFocusRequest += 1 }
-      )
+      if chatTheme.composer.fill == nil {
+        PromptInputAttachmentPeek(
+          attachments: configuration.attachments.wrappedValue,
+          isHidden: isExpanded,
+          onTap: { surfaceFocusRequest += 1 }
+        )
+      }
     }
-    .padding(.horizontal, isExpanded ? 0 : compactInset)
+    .padding(.horizontal, isExpanded || chatTheme.composer.fill != nil ? 0 : compactInset)
     .animation(.smooth(duration: 0.3), value: isExpanded)
     // Out here, so the glass grows and shrinks with the question rather than snapping to its size.
     .animation(.smooth(duration: 0.4), value: questionStore.activeRequest?.id)

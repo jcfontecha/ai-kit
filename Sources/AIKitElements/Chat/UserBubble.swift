@@ -21,11 +21,11 @@ public struct UserBubble: View {
   }
 
   public var body: some View {
-    words
-      .padding(.horizontal, 12)
-      .padding(.vertical, 10)
+    let bubble = chatTheme.message.userBubble ?? .init()
+    return words
+      .padding(bubble.padding)
       .background {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
+        RoundedRectangle(cornerRadius: bubble.cornerRadius, style: .continuous)
           .fill(bubbleBackground)
       }
   }

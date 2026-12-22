@@ -82,6 +82,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer (videos, pictures, a button to connect an account). They never fold into a completed turn's
   `Worked for …` disclosure; they stay with the final response, under the fold's header, in the order they came.
 
+- `ChatTheme.ComposerTheme.surface`, `size` and `questionStyle`: a composer that sits in a glass sheet can be one flat
+  color (`.fill`) at its full width, with larger controls (`.large`), and ask a question as the question and its
+  answers alone (`.plain`). The defaults (`.glass`, `.regular`, `.detailed`) are the composer as it was.
+- `AskUserQuestion.Option.picture`: a picture of the answer, shown before its words.
+  `AskUserQuestion.customAnswerPlaceholder`: what the empty field says while it can answer.
+- `ChatTheme.BubbleTheme.cornerRadius` and `padding`, and `ChatTheme.MessageTheme.pictures`: how a sent message's
+  bubble and pictures are shaped. A picture can keep its own shape (`keepsShape`) instead of filling a square.
 - `conversationWorkLine(_:)`: shows a turn's work as one plain line with a circular loader, its words changing
   in place, and nothing left of it once the reply is written. Tool calls and reasoning aren't drawn; a call
   waiting for approval still is. Off by default.

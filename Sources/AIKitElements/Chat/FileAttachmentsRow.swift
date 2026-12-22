@@ -41,6 +41,8 @@ public struct FileAttachmentPreview: View {
   public var attachment: ChatFilePart
   public var size: CGFloat
   public var cornerRadius: CGFloat
+  /// Whether a picture keeps its own shape, `size` tall, rather than filling a square.
+  public var keepsShape: Bool
 
   @Environment(\.displayScale) private var displayScale
   @State private var thumbnail: CGImage?
@@ -48,11 +50,20 @@ public struct FileAttachmentPreview: View {
   public init(
     attachment: ChatFilePart,
     size: CGFloat = 52,
-    cornerRadius: CGFloat = 10
+    cornerRadius: CGFloat = 10,
+    keepsShape: Bool = false
   ) {
     self.attachment = attachment
     self.size = size
     self.cornerRadius = cornerRadius
+    self.keepsShape = keepsShape
+  }
+
+  /// Tall until the picture is read, as most pictures from a phone are.
+  private var width: CGFloat {
+    guard keepsShape else { return size }
+    guard let thumbnail, thumbnail.height > 0 else { return size * 9 / 16 }
+    return size * min(max(CGFloat(thumbnail.width) / CGFloat(thumbnail.height), 9 / 16), 16 / 9)
   }
 
   public var body: some View {
@@ -68,7 +79,7 @@ public struct FileAttachmentPreview: View {
           .foregroundStyle(.secondary)
       }
     }
-    .frame(width: size, height: size)
+    .frame(width: width, height: size)
     .background(Color.secondary.opacity(0.12))
     .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -88,7 +99,7 @@ public struct FileAttachmentPreview: View {
   }
 
   private var thumbnailMaxPixelSize: Int {
-    Int((size * displayScale).rounded(.up))
+    Int((size * (keepsShape ? 16 / 9 : 1) * displayScale).rounded(.up))
   }
 
   private var thumbnailCacheKey: String {
@@ -127,17 +138,20 @@ public struct FileAttachmentPreviewRow: View {
   public var size: CGFloat
   public var cornerRadius: CGFloat
   public var alignment: HorizontalAlignment
+  public var keepsShape: Bool
 
   public init(
     attachments: [ChatFilePart],
     size: CGFloat = 52,
     cornerRadius: CGFloat = 10,
-    alignment: HorizontalAlignment = .leading
+    alignment: HorizontalAlignment = .leading,
+    keepsShape: Bool = false
   ) {
     self.attachments = attachments
     self.size = size
     self.cornerRadius = cornerRadius
     self.alignment = alignment
+    self.keepsShape = keepsShape
   }
 
   public var body: some View {
@@ -145,7 +159,7 @@ public struct FileAttachmentPreviewRow: View {
       HStack(spacing: 8) {
         if alignment == .trailing { Spacer(minLength: 0) }
         ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
-          FileAttachmentPreview(attachment: attachment, size: size, cornerRadius: cornerRadius)
+          FileAttachmentPreview(attachment: attachment, size: size, cornerRadius: cornerRadius, keepsShape: keepsShape)
         }
         if alignment == .leading { Spacer(minLength: 0) }
       }
@@ -155,7 +169,7 @@ public struct FileAttachmentPreviewRow: View {
         HStack(spacing: 8) {
           if alignment == .trailing { Spacer(minLength: 0) }
           ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
-            FileAttachmentPreview(attachment: attachment, size: size, cornerRadius: cornerRadius)
+            FileAttachmentPreview(attachment: attachment, size: size, cornerRadius: cornerRadius, keepsShape: keepsShape)
           }
           if alignment == .leading { Spacer(minLength: 0) }
         }

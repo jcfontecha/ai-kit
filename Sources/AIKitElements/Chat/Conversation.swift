@@ -340,6 +340,9 @@ public struct Conversation<MessageView: View>: View {
     @Environment(\.conversationOnEditUserMessage) private var onEditUserMessage
     @Environment(\.conversationUserMessageQuotes) private var userMessageQuotes
     @Environment(\.conversationTextSelection) private var textSelection
+    @Environment(\.chatTheme) private var chatTheme
+
+    private var pictures: ChatTheme.PictureTheme { chatTheme.message.pictures }
 
     /// With selectable words, Edit is in their edit menu instead of a long-press menu.
     private var showsMessageMenu: Bool {
@@ -357,7 +360,9 @@ public struct Conversation<MessageView: View>: View {
           Spacer(minLength: 24)
           VStack(alignment: .trailing, spacing: 8) {
             if userAttachments(message).isEmpty == false {
-              FileAttachmentPreviewRow(attachments: userAttachments(message), alignment: .trailing)
+              FileAttachmentPreviewRow(
+                attachments: userAttachments(message), size: pictures.height, cornerRadius: pictures.cornerRadius,
+                alignment: .trailing, keepsShape: pictures.keepsShape)
             }
             ForEach(Array((userMessageQuotes?(message) ?? []).enumerated()), id: \.offset) { _, quote in
               UserMessageQuoteCard(quote: quote)
