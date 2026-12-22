@@ -1203,7 +1203,7 @@ public struct PromptInputField: View {
     } else if citing != nil {
       finishCiting()
     } else {
-      onSend(takeText())
+      onSend(takeText(keepsKeyboard: sendLabel != nil))
     }
   }
 
@@ -1509,13 +1509,13 @@ public struct PromptInputField: View {
   }
 
   /// Clears the field for a send or a commit and hands back what was in it.
-  private func takeText() -> String {
+  private func takeText(keepsKeyboard: Bool = false) -> String {
     let msg = text
     text = ""
     isFullScreen = false
     #if os(iOS)
     keepChatSheetExpandedIfConfigured()
-    dismissKeyboard()
+    if !keepsKeyboard { dismissKeyboard() }
     #endif
     return msg
   }
@@ -2151,7 +2151,8 @@ extension EnvironmentValues {
 
 public extension View {
   /// A word on the composer's send button in place of its arrow, for a message that does something of
-  /// its own, such as Open. `nil` is the arrow.
+  /// its own, such as Open. `nil` is the arrow. The keyboard stays up for the action to put away, so a
+  /// sheet the action closes leaves together with it.
   func promptInputSendLabel(_ label: String?) -> some View {
     environment(\.promptInputSendLabel, label)
   }
