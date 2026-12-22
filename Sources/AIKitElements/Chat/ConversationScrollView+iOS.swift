@@ -116,6 +116,19 @@ private final class ConversationMessageCell: UICollectionViewCell {
     self.hostParent = parent
   }
 
+  /// The hosted view's own size is the one it would have with all the width it wants, so it says nothing when words
+  /// wrap onto another line. The row is measured at the width it has.
+  override func preferredLayoutAttributesFitting(
+    _ layoutAttributes: UICollectionViewLayoutAttributes
+  ) -> UICollectionViewLayoutAttributes {
+    let fitting = super.preferredLayoutAttributesFitting(layoutAttributes)
+    guard let hostingController else { return fitting }
+    fitting.size.width = layoutAttributes.size.width
+    fitting.size.height = hostingController.sizeThatFits(
+      in: CGSize(width: layoutAttributes.size.width, height: .greatestFiniteMagnitude)).height
+    return fitting
+  }
+
   func detachIfNeeded() {
     guard let hostingController else { return }
     hostingController.willMove(toParent: nil)
