@@ -348,6 +348,7 @@ public struct PromptInputField: View {
   @Environment(\.promptInputRestingControl) private var restingControl
   @Environment(\.promptInputModelPicker) private var modelPicker
   @Environment(\.promptInputCustomHeader) private var customHeader
+  @Environment(\.promptInputSendLabel) private var sendLabel
   @Environment(\.promptInputQuestion) private var questionStore
   @Environment(\.promptInputDictationModel) private var dictationModel
   @Environment(\.promptInputCiteRequest) private var citeRequest
@@ -1267,10 +1268,10 @@ public struct PromptInputField: View {
     .frame(minWidth: metrics.controlSize, minHeight: metrics.controlSize)
   }
 
-  /// Send, Next and Submit while answering, or Attach while commenting on a quote. One capsule for
-  /// all of them, so the circle stretches into the pill instead of swapping for it.
+  /// Send or the host's word for it, Next and Submit while answering, or Attach while commenting on a
+  /// quote. One capsule for all of them, so the circle stretches into the pill instead of swapping for it.
   private var sendButton: some View {
-    let label = questionPrimaryLabel ?? citing?.actionLabel
+    let label = questionPrimaryLabel ?? citing?.actionLabel ?? sendLabel
     let isEnabled = sendButtonIsEnabled
     return Button(action: pressSend) {
       ZStack {
@@ -2118,6 +2119,17 @@ public struct PromptInput: View {
   }
 }
 
+private struct PromptInputSendLabelKey: EnvironmentKey {
+  static let defaultValue: String? = nil
+}
+
+extension EnvironmentValues {
+  var promptInputSendLabel: String? {
+    get { self[PromptInputSendLabelKey.self] }
+    set { self[PromptInputSendLabelKey.self] = newValue }
+  }
+}
+
 /// Custom header content (such as host-defined attachment chips) placed above the text field
 /// inside `StandardPromptInputStyle`. When `isPresent` is `true`, the composer stays open and
 /// allows sending even before text is typed.
@@ -2138,6 +2150,12 @@ extension EnvironmentValues {
 }
 
 public extension View {
+  /// A word on the composer's send button in place of its arrow, for a message that does something of
+  /// its own, such as Open. `nil` is the arrow.
+  func promptInputSendLabel(_ label: String?) -> some View {
+    environment(\.promptInputSendLabel, label)
+  }
+
   /// Places custom header content (e.g., host attachment chips) above the composer text field
   /// inside `PromptInput`. Passing `isPresent: true` opens the composer and enables sending.
   func promptInputHeader<Header: View>(
