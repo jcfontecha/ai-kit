@@ -8,12 +8,15 @@ public extension View {
   /// Tap the microphone to talk hands-free: the composer turns into one row of cancel, a live
   /// waveform, stop and send. Stop puts what was said into the field to edit; send sends it.
   /// Hold the microphone instead to talk while pressing: let go to send, or slide onto the left
-  /// half and let go to cancel.
+  /// half and let go to cancel. What went wrong is said in the row, with a way to try again.
   ///
   /// The app needs `NSMicrophoneUsageDescription` in its Info.plist, and on macOS the audio input
   /// entitlement when sandboxed.
-  func promptInputDictation(_ model: any TranscriptionModel) -> some View {
-    environment(\.promptInputDictationModel, model)
+  /// - Parameter dictation: The app's own, one for each draft, to keep a recording that couldn't be
+  ///   transcribed when the composer goes away, for the next one with the same dictation. Without it
+  ///   a recording is transcribed into the draft as the composer goes, and gone if that fails.
+  func promptInputDictation(_ model: any TranscriptionModel, keptIn dictation: PromptInputDictation? = nil) -> some View {
+    environment(\.promptInputDictationModel, model).environment(\.promptInputDictation, dictation)
   }
 }
 
@@ -21,10 +24,19 @@ private struct PromptInputDictationModelKey: EnvironmentKey {
   static var defaultValue: (any TranscriptionModel)? { nil }
 }
 
+private struct PromptInputKeptDictationKey: EnvironmentKey {
+  static var defaultValue: PromptInputDictation? { nil }
+}
+
 extension EnvironmentValues {
   var promptInputDictationModel: (any TranscriptionModel)? {
     get { self[PromptInputDictationModelKey.self] }
     set { self[PromptInputDictationModelKey.self] = newValue }
+  }
+
+  var promptInputDictation: PromptInputDictation? {
+    get { self[PromptInputKeptDictationKey.self] }
+    set { self[PromptInputKeptDictationKey.self] = newValue }
   }
 }
 
@@ -53,16 +65,105 @@ enum PromptInputDictationDestination: Equatable {
   }
 }
 
+/// The microphone, writing to a file. A test has one of its own.
+@MainActor
+protocol PromptInputRecorder: AnyObject {
+  /// False too when something else stopped it.
+  var isRecording: Bool { get }
+  /// How long it has recorded, until it is stopped.
+  var currentTime: TimeInterval { get }
+  func decibels() -> Float
+  /// Ends the recording and reads it.
+  func take() throws -> Data
+  /// Ends it, if it still records, and removes its file.
+  func discard()
+}
+
+private final class PromptInputMicrophone: PromptInputRecorder {
+  private let recorder: AVAudioRecorder
+
+  init() throws {
+    let url = FileManager.default.temporaryDirectory
+      .appending(path: "aikit-dictation-\(UUID().uuidString).m4a")
+    recorder = try AVAudioRecorder(url: url, settings: [
+      AVFormatIDKey: kAudioFormatMPEG4AAC,
+      AVSampleRateKey: 16_000,
+      AVNumberOfChannelsKey: 1,
+      AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+    ])
+    recorder.isMeteringEnabled = true
+    guard recorder.record() else { throw PromptInputDictationError.microphoneUnavailable }
+  }
+
+  var isRecording: Bool { recorder.isRecording }
+  var currentTime: TimeInterval { recorder.currentTime }
+
+  func decibels() -> Float {
+    recorder.updateMeters()
+    return recorder.averagePower(forChannel: 0)
+  }
+
+  func take() throws -> Data {
+    recorder.stop()
+    return try Data(contentsOf: recorder.url)
+  }
+
+  func discard() {
+    recorder.stop()
+    recorder.deleteRecording()
+  }
+}
+
 /// A dictation in the composer: the microphone recording, how loud it is, and its transcription.
+/// The recording is kept until its words are in the field, or the person cancels it.
 @MainActor
 @Observable
-final class PromptInputDictation {
+public final class PromptInputDictation {
+  /// What happened to a dictation, for an app's own log. Never what was said.
+  public enum Event: Sendable, Equatable {
+    case started
+    /// The microphone couldn't be used.
+    case couldNotStart(String)
+    /// Something else took the microphone or changed how the app uses sound.
+    case disturbed(String)
+    /// How long it recorded in seconds, for how long the person saw it record, and the loudest it got in decibels:
+    /// about -50 is quiet speech, and -120 or less is a microphone that gave nothing.
+    case stopped(recorded: Double, seen: Double, loudest: Double, bytes: Int)
+    /// The words came, so many letters, after so many seconds.
+    case transcribed(letters: Int, after: Double)
+    case failed(String)
+    case cancelled
+  }
+
+  enum Failure: Equatable {
+    /// There is no recording: the microphone couldn't be used.
+    case notRecorded
+    /// The recording is silent.
+    case heardNothing
+    /// The recording is kept for another try.
+    case notTranscribed
+
+    var text: String {
+      switch self {
+      case .notRecorded: "Couldn’t use the microphone"
+      case .heardNothing: "Didn’t hear anything"
+      case .notTranscribed: "Couldn’t write that down"
+      }
+    }
+  }
+
   enum Phase: Equatable {
     case idle
     case recording
     case transcribing(PromptInputDictationOutcome)
-    /// Transcribing failed. The recording is kept for another try.
-    case failed
+    case failed(Failure)
+  }
+
+  /// What the composer on screen gives a dictation to work with.
+  struct Composer {
+    let model: any TranscriptionModel
+    /// Gets the words. It resets the dictation itself, so it can animate that with the words landing.
+    let deliver: @MainActor (String, PromptInputDictationOutcome) -> Void
   }
 
   private(set) var phase: Phase = .idle
@@ -71,8 +172,10 @@ final class PromptInputDictation {
   var isHolding = false
   /// Holding, the finger is over the composer's left half: letting go cancels.
   var cancelsOnRelease = false
-  /// Bumped each time transcribing fails.
+  /// Bumped each time something goes wrong.
   private(set) var failures = 0
+  /// The model is still fetching what it needs, such as its language.
+  private(set) var isPreparing = false
   /// The recording's loudness, 0 to 1, oldest first; only as many as the waveform can show.
   private(set) var levels: [Double] = []
   /// When the newest level was read, so the waveform can scroll smoothly until the next.
@@ -81,137 +184,285 @@ final class PromptInputDictation {
   /// How often the loudness is read; the waveform moves one bar per reading.
   static let levelInterval: TimeInterval = 0.06
   private static let maxLevels = 200
+  /// Quieter than this all along, nobody spoke into the microphone.
+  static let silence: Double = -50
+  /// Longer than this without words, transcribing has failed.
+  private static let patience: Duration = .seconds(90)
 
-  private var recorder: AVAudioRecorder?
-  private var recording: Data?
-  private var meterTask: Task<Void, Never>?
-  private var transcriptionTask: Task<Void, Never>?
+  @ObservationIgnored private let onEvent: @MainActor (Event) -> Void
+  @ObservationIgnored private var composer: Composer?
+  /// The composers on screen: one that is made anew is there twice for a moment.
+  @ObservationIgnored private var composers = 0
+  @ObservationIgnored private let record: @MainActor () throws -> any PromptInputRecorder
+  @ObservationIgnored private var recorder: (any PromptInputRecorder)?
+  @ObservationIgnored private var recording: Data?
+  @ObservationIgnored private var loudest = -160.0
+  @ObservationIgnored private var started = Date()
+  @ObservationIgnored private var meterTask: Task<Void, Never>?
+  @ObservationIgnored private var transcriptionTask: Task<Void, Never>?
+  @ObservationIgnored private var preparation: Task<Void, Never>?
+  @ObservationIgnored private var watching: [Task<Void, Never>] = []
+
+  public convenience init(onEvent: @escaping @MainActor (Event) -> Void = { _ in }) {
+    self.init(onEvent: onEvent) {
+      #if os(iOS)
+      try Self.takeSession()
+      #endif
+      return try PromptInputMicrophone()
+    }
+  }
+
+  init(onEvent: @escaping @MainActor (Event) -> Void, record: @escaping @MainActor () throws -> any PromptInputRecorder) {
+    self.onEvent = onEvent
+    self.record = record
+  }
 
   var isActive: Bool { phase != .idle }
 
+  /// What the row says in the waveform's place.
+  var message: String? {
+    if case .failed(let failure) = phase { return failure.text }
+    return isPreparing && isActive ? "Downloading your language" : nil
+  }
+
+  // MARK: The composer
+
+  /// A composer is on screen, and what is said goes to it from here on.
+  func appeared(_ composer: Composer) {
+    composers += 1
+    self.composer = composer
+  }
+
+  /// The composer went away. What was being said goes into its draft, unless another took its place.
+  func disappeared() {
+    composers -= 1
+    letGo()
+    guard phase == .recording else { return }
+    Task {
+      try? await Task.sleep(for: .seconds(0.6))
+      if composers == 0 { finish(.insert) }
+    }
+  }
+
+  /// A composer that went away is kept only for words on their way to its draft.
+  private func letGo() {
+    switch phase {
+    case .idle, .failed: if composers == 0 { composer = nil }
+    case .recording, .transcribing: break
+    }
+  }
+
+  /// Has the model fetch what it needs, unless it is at it.
+  func prepare(_ model: any TranscriptionModel) {
+    guard preparation == nil else { return }
+    preparation = Task {
+      let slow = Task {
+        try await Task.sleep(for: .seconds(0.4))
+        isPreparing = true
+      }
+      do { try await model.prepare() } catch { onEvent(.failed("prepare: \(Self.name(of: error))")) }
+      slow.cancel()
+      isPreparing = false
+      preparation = nil
+    }
+  }
+
+  // MARK: Recording
+
   /// Starts recording for `destination`. The microphone permission must already be granted.
-  func start(for destination: PromptInputDictationDestination) throws {
-    guard phase == .idle else { return }
-    #if os(iOS)
-    let session = AVAudioSession.sharedInstance()
-    try session.setCategory(.record, mode: .default)
-    try session.setActive(true)
-    #endif
-    let url = FileManager.default.temporaryDirectory
-      .appending(path: "aikit-dictation-\(UUID().uuidString).m4a")
-    let recorder: AVAudioRecorder
+  func start(for destination: PromptInputDictationDestination, in composer: Composer) {
+    guard phase == .idle || phase == .failed(.notRecorded) || phase == .failed(.heardNothing) else { return }
+    self.composer = composer
+    self.destination = destination
+    recording = nil
+    levels = []
+    loudest = -160
+    started = Date()
+    newestLevelDate = started
     do {
-      recorder = try AVAudioRecorder(url: url, settings: [
-        AVFormatIDKey: kAudioFormatMPEG4AAC,
-        AVSampleRateKey: 16_000,
-        AVNumberOfChannelsKey: 1,
-        AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-      ])
-      recorder.isMeteringEnabled = true
-      guard recorder.record() else { throw PromptInputDictationError.microphoneUnavailable }
+      recorder = try record()
     } catch {
       // Not recording after all: hand the session back so other apps' audio resumes.
-      deactivateAudioSession()
-      throw error
+      Self.releaseSession()
+      onEvent(.couldNotStart(Self.name(of: error)))
+      return fail(.notRecorded)
     }
-    self.recorder = recorder
-    levels = []
-    newestLevelDate = Date()
-    self.destination = destination
     phase = .recording
+    onEvent(.started)
+    prepare(composer.model)
+    watch()
     meterTask = Task { [weak self] in
       while Task.isCancelled == false {
         try? await Task.sleep(for: .seconds(Self.levelInterval))
+        guard Task.isCancelled == false else { return }
         self?.readLevel()
       }
     }
   }
 
-  /// Stops recording, if it still is, and transcribes the recording with `model`. `deliver` gets
-  /// the text; it resets the dictation itself, so it can animate that with the text landing.
-  func finish(
-    _ outcome: PromptInputDictationOutcome,
-    with model: any TranscriptionModel,
-    deliver: @escaping @MainActor (String) -> Void
-  ) {
-    guard phase == .recording || phase == .failed else { return }
+  /// Stops recording, if it still is, and transcribes the recording.
+  func finish(_ outcome: PromptInputDictationOutcome, in composer: Composer? = nil) {
+    if let composer { self.composer = composer }
     if phase == .recording {
       do {
         recording = try stopRecording()
       } catch {
-        cancel()
-        failures += 1
-        return
+        onEvent(.failed("recording: \(Self.name(of: error))"))
+        return fail(.notRecorded)
       }
-    }
-    guard let recording else { return }
+    } else if phase != .failed(.notTranscribed) { return }
+    guard let recording, let model = self.composer?.model else { return }
     isHolding = false
     cancelsOnRelease = false
     phase = .transcribing(outcome)
-    transcriptionTask = Task { [weak self] in
+    let start = Date()
+    transcriptionTask = Task {
       do {
-        let response = try await model.transcribe(TranscriptionRequest(audio: recording, mediaType: "audio/mp4"))
+        let text = try await Self.transcribe(recording, with: model)
         guard Task.isCancelled == false else { return }
-        deliver(response.text)
+        onEvent(.transcribed(letters: text.count, after: Date().timeIntervalSince(start)))
+        guard text.isEmpty == false else { return fail(loudest < Self.silence ? .heardNothing : .notTranscribed) }
+        // Whichever composer is on screen by now. Without one, nobody sees it being sent.
+        self.composer?.deliver(text, composers == 0 ? .insert : outcome)
       } catch {
-        guard Task.isCancelled == false, let self else { return }
-        self.phase = .failed
-        self.failures += 1
+        guard Task.isCancelled == false else { return }
+        onEvent(.failed("transcribing: \(Self.name(of: error))"))
+        fail(.notTranscribed)
       }
     }
   }
 
+  private nonisolated static func transcribe(_ recording: Data, with model: any TranscriptionModel) async throws -> String {
+    try await withThrowingTaskGroup(of: String.self) { group in
+      group.addTask {
+        try await model.transcribe(TranscriptionRequest(audio: recording, mediaType: "audio/mp4")).text
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+      group.addTask {
+        try await Task.sleep(for: patience)
+        throw PromptInputDictationError.tookTooLong
+      }
+      defer { group.cancelAll() }
+      return try await group.next() ?? ""
+    }
+  }
+
+  /// Another go: at the recording when there is one with something in it, or at talking.
+  func tryAgain(in composer: Composer) {
+    if phase == .failed(.notTranscribed) {
+      finish(.insert, in: composer)
+    } else {
+      start(for: destination, in: composer)
+    }
+  }
+
+  private func fail(_ failure: Failure) {
+    endRecording()
+    isHolding = false
+    cancelsOnRelease = false
+    phase = .failed(failure)
+    failures += 1
+    letGo()
+  }
+
   /// Throws the recording away, whatever it was doing.
   func cancel() {
+    if isActive { onEvent(.cancelled) }
     transcriptionTask?.cancel()
-    if let recorder {
-      recorder.stop()
-      recorder.deleteRecording()
-      deactivateAudioSession()
-    }
     reset()
   }
 
   /// Back to rest, once the transcript has been delivered.
   func reset() {
-    meterTask?.cancel()
-    meterTask = nil
+    endRecording()
     transcriptionTask = nil
-    recorder = nil
     recording = nil
     phase = .idle
     isHolding = false
     cancelsOnRelease = false
+    letGo()
   }
 
   private func stopRecording() throws -> Data {
+    guard let recorder else { throw PromptInputDictationError.microphoneUnavailable }
+    // It is 0 once it has stopped.
+    let recorded = recorder.currentTime, seen = Date().timeIntervalSince(started)
+    defer { endRecording() }
+    let data = try recorder.take()
+    onEvent(.stopped(recorded: recorded, seen: seen, loudest: loudest, bytes: data.count))
+    return data
+  }
+
+  /// The microphone is let go of, and its file is gone.
+  private func endRecording() {
     meterTask?.cancel()
     meterTask = nil
-    guard let recorder else { throw PromptInputDictationError.microphoneUnavailable }
-    recorder.stop()
-    defer {
-      recorder.deleteRecording()
-      self.recorder = nil
-      deactivateAudioSession()
-    }
-    return try Data(contentsOf: recorder.url)
+    for task in watching { task.cancel() }
+    watching = []
+    guard let recorder else { return }
+    recorder.discard()
+    self.recorder = nil
+    Self.releaseSession()
   }
 
   private func readLevel() {
-    guard let recorder, recorder.isRecording else { return }
-    recorder.updateMeters()
-    levels.append(Self.level(decibels: recorder.averagePower(forChannel: 0)))
+    guard let recorder else { return }
+    guard recorder.isRecording else {
+      // Whatever stopped it, what was said until then is in it.
+      onEvent(.disturbed("the recording stopped by itself"))
+      return finish(.insert)
+    }
+    let decibels = recorder.decibels()
+    loudest = max(loudest, Double(decibels))
+    levels.append(Self.level(decibels: decibels))
     if levels.count > Self.maxLevels {
       levels.removeFirst(levels.count - Self.maxLevels)
     }
     newestLevelDate = Date()
   }
 
-  private func deactivateAudioSession() {
+  /// The rest of the app plays sound too, and may change what the session is for while somebody talks.
+  private func watch() {
+    #if os(iOS)
+    let center = NotificationCenter.default
+    watching = [
+      Task { [weak self] in
+        for await note in center.notifications(named: AVAudioSession.interruptionNotification).map({ $0.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt }) {
+          guard note == AVAudioSession.InterruptionType.began.rawValue, let self, phase == .recording else { continue }
+          onEvent(.disturbed("interrupted"))
+          finish(.insert)
+        }
+      },
+      Task { [weak self] in
+        for await reason in center.notifications(named: AVAudioSession.routeChangeNotification).map({ $0.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt }) {
+          guard let self, phase == .recording else { continue }
+          let session = AVAudioSession.sharedInstance()
+          onEvent(.disturbed("route \(reason ?? 0), \(session.category.rawValue), \(session.currentRoute.inputs.first?.portType.rawValue ?? "no input")"))
+          if session.category != .record { try? Self.takeSession() }
+        }
+      },
+    ]
+    #endif
+  }
+
+  #if os(iOS)
+  private static func takeSession() throws {
+    let session = AVAudioSession.sharedInstance()
+    try session.setCategory(.record, mode: .default)
+    try session.setActive(true)
+  }
+  #endif
+
+  private static func releaseSession() {
     #if os(iOS)
     // Other apps' audio resumes; failing to hand the session back changes nothing for this app.
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     #endif
+  }
+
+  private nonisolated static func name(of error: any Error) -> String {
+    let error = error as NSError
+    return "\(error.domain) \(error.code)"
   }
 
   /// Speech meters roughly between -50 dB, said quietly, and -10 dB, said loudly.
@@ -231,16 +482,13 @@ final class PromptInputDictation {
 
 enum PromptInputDictationError: Error {
   case microphoneUnavailable
+  case tookTooLong
 }
 
-/// What the composer says above itself while dictating.
+/// What the composer says above itself while the microphone is held.
 enum PromptInputDictationPrompt: Equatable {
   case releaseToSend
   case releaseToCancel
-  case transcriptionFailed
-
-  /// Holding to talk, the conversation behind the prompt blurs.
-  var blursBehind: Bool { self != .transcriptionFailed }
 }
 
 /// The dictation's prompt, for the surface drawn around the composer to show above it.
@@ -265,7 +513,8 @@ struct PromptInputDictationWaveform: View {
 
   var body: some View {
     let isRecording = dictation.phase == .recording
-    TimelineView(.animation(paused: isRecording == false)) { timeline in
+    // As often as it takes to scroll smoothly: the glass around it is drawn again each time.
+    TimelineView(.animation(minimumInterval: 1 / 30, paused: isRecording == false)) { timeline in
       let levels = dictation.levels
       // How far the bars have scrolled toward the next reading.
       let progress = isRecording
@@ -324,7 +573,7 @@ struct PromptInputDictationSpinner: View {
 // MARK: - Prompt
 
 /// "Release to send" above the composer while holding to talk, over a band that blurs the
-/// conversation behind it; or why the transcription didn't come back.
+/// conversation behind it.
 struct PromptInputDictationPromptView: View {
   let prompt: PromptInputDictationPrompt?
 
@@ -343,7 +592,7 @@ struct PromptInputDictationPromptView: View {
       .allowsHitTesting(false)
   }
 
-  private var showsBand: Bool { prompt?.blursBehind == true }
+  private var showsBand: Bool { prompt != nil }
 
   @ViewBuilder
   private var band: some View {
@@ -410,7 +659,6 @@ struct PromptInputDictationPromptView: View {
     switch prompt {
     case .releaseToSend: "Release to send"
     case .releaseToCancel: "Release to cancel"
-    case .transcriptionFailed: "Couldn't transcribe. Try again."
     }
   }
 }

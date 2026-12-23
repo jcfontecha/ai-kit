@@ -353,6 +353,7 @@ public struct PromptInputField: View {
   @Environment(\.promptInputSendLabel) private var sendLabel
   @Environment(\.promptInputQuestion) private var questionStore
   @Environment(\.promptInputDictationModel) private var dictationModel
+  @Environment(\.promptInputDictation) private var keptDictation
   @Environment(\.promptInputCiteRequest) private var citeRequest
   @Environment(\.openURL) private var openURL
 
@@ -373,7 +374,7 @@ public struct PromptInputField: View {
   @State private var questionSession = PromptInputQuestionSession()
   @State private var questionAutoAdvanceTask: Task<Void, Never>?
   @State private var questionSelectionCount = 0
-  @State private var dictation = PromptInputDictation()
+  @State private var ownDictation = PromptInputDictation()
   /// The press on the microphone (or on send, recording) under way.
   @State private var micPress: MicPress?
   @GestureState private var micIsPressed = false
@@ -459,7 +460,7 @@ public struct PromptInputField: View {
         .accessibilityHidden(isDictating)
         .layoutValue(key: PromptInputSlotKey.self, value: .accessories)
       if isDictating {
-        PromptInputDictationWaveform(dictation: dictation)
+        dictationMiddle
           .transition(.opacity)
           .layoutValue(key: PromptInputSlotKey.self, value: .waveform)
       }
@@ -500,6 +501,10 @@ public struct PromptInputField: View {
         dictation.cancelsOnRelease = false
       }
     }
+    .task(id: dictationModel?.id) {
+      // Only for somebody who has dictated before: it can be a download.
+      if let dictationModel, AVAudioApplication.shared.recordPermission == .granted { dictation.prepare(dictationModel) }
+    }
     .onChange(of: dictationModel == nil) { _, isGone in
       if isGone { cancelDictation() }
     }
@@ -535,6 +540,7 @@ public struct PromptInputField: View {
       beginCiting(PromptInputCiting(quote: citeRequest.quote))
     }
     .onAppear {
+      if let dictationComposer { dictation.appeared(dictationComposer) }
       if editing != nil {
         scheduleFocus()
       } else {
@@ -556,7 +562,9 @@ public struct PromptInputField: View {
     }
     .onDisappear {
       questionAutoAdvanceTask?.cancel()
-      cancelDictation()
+      holdTask?.cancel()
+      permissionTask?.cancel()
+      if dictationModel != nil { dictation.disappeared() }
       focusTask?.cancel()
       focusTask = nil
       internalFocusRequestID = 0
@@ -913,8 +921,56 @@ public struct PromptInputField: View {
 
   // MARK: Dictation
 
+  /// The app's own, which outlives this composer, or this one's.
+  private var dictation: PromptInputDictation { keptDictation ?? ownDictation }
+
   private var isDictating: Bool {
     dictation.isActive
+  }
+
+  private var hasDictationFailed: Bool {
+    if case .failed = dictation.phase { true } else { false }
+  }
+
+  /// The waveform between the controls, or what there is to say instead.
+  private var dictationMiddle: some View {
+    ZStack {
+      if let message = dictation.message {
+        Text(message)
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .minimumScaleFactor(0.6)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.leading, 4)
+          .transition(.opacity)
+      } else {
+        PromptInputDictationWaveform(dictation: dictation)
+          .transition(.opacity)
+      }
+    }
+    .animation(.smooth(duration: 0.2), value: dictation.message)
+  }
+
+  /// What went wrong is beside it, in the same row.
+  private var dictationRetryButton: some View {
+    Button {
+      guard let dictationComposer else { return }
+      withAnimation(.smooth(duration: 0.3)) { dictation.tryAgain(in: dictationComposer) }
+    } label: {
+      Text("Try again")
+        .font(.subheadline.weight(.semibold))
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, 14)
+        .frame(minHeight: metrics.circleSize)
+        .foregroundStyle(.primary)
+        .background(Capsule().fill(.quaternary))
+        .contentShape(.capsule)
+    }
+    .buttonStyle(.plain)
+    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    .transition(.opacity)
   }
 
   /// The microphone shows where send would, for a new message with no question waiting.
@@ -942,9 +998,8 @@ public struct PromptInputField: View {
   }
 
   private var dictationPrompt: PromptInputDictationPrompt? {
-    if dictation.isHolding { return dictation.cancelsOnRelease ? .releaseToCancel : .releaseToSend }
-    if dictation.phase == .failed { return .transcriptionFailed }
-    return nil
+    guard dictation.isHolding else { return nil }
+    return dictation.cancelsOnRelease ? .releaseToCancel : .releaseToSend
   }
 
   /// The microphone at rest, and send while recording: one control, so a finger held on the
@@ -1040,9 +1095,9 @@ public struct PromptInputField: View {
     switch dictation.phase {
     case .idle:
       micPress = beginDictation(holdable: true) ? .recording : .ignored
-    case .recording, .failed:
+    case .recording:
       micPress = .sending
-    case .transcribing:
+    case .transcribing, .failed:
       micPress = .ignored
     }
   }
@@ -1099,13 +1154,11 @@ public struct PromptInputField: View {
     @unknown default:
       return false
     }
-    do {
-      try withAnimation(.smooth(duration: 0.3)) {
-        try dictation.start(for: .init(question: activeQuestion, in: questionRequest))
-      }
-    } catch {
-      return false
+    guard let dictationComposer else { return false }
+    withAnimation(.smooth(duration: 0.3)) {
+      dictation.start(for: .init(question: activeQuestion, in: questionRequest), in: dictationComposer)
     }
+    guard dictation.phase == .recording else { return false }
     dictationStarts += 1
     guard holdable else { return true }
     holdTask?.cancel()
@@ -1121,10 +1174,14 @@ public struct PromptInputField: View {
   }
 
   private func finishDictation(_ outcome: PromptInputDictationOutcome) {
-    guard let dictationModel else { return }
     holdTask?.cancel()
-    withAnimation(.smooth(duration: 0.3)) {
-      dictation.finish(outcome, with: dictationModel) { transcript in
+    withAnimation(.smooth(duration: 0.3)) { dictation.finish(outcome, in: dictationComposer) }
+  }
+
+  /// This composer, for the dictation to bring its words to.
+  private var dictationComposer: PromptInputDictation.Composer? {
+    dictationModel.map { model in
+      .init(model: model) { transcript, outcome in
         withAnimation(.smooth(duration: 0.35)) {
           let destination = dictation.destination
           dictation.reset()
@@ -1248,11 +1305,15 @@ public struct PromptInputField: View {
       if questionRequest != nil, questionSession.index > 0 {
         questionBackButton
       }
-      if isDictating {
-        dictationStopButton
-      }
-      if showsMicrophone || isDictating {
-        dictationControl
+      if hasDictationFailed {
+        dictationRetryButton
+      } else {
+        if isDictating {
+          dictationStopButton
+        }
+        if showsMicrophone || isDictating {
+          dictationControl
+        }
       }
       switch trailingKind {
       case .stop:
@@ -2359,7 +2420,7 @@ private struct ChatComposerModifier: ViewModifier {
         if composerIsOpen { collapseAccessory() }
       }
       .onPreferenceChange(PromptInputDictationPromptKey.self) { prompt in
-        isHoldingToDictate = prompt?.blursBehind == true
+        isHoldingToDictate = prompt != nil
       }
     }
     .animation(.smooth(duration: 0.3), value: accessories.map(\.id))

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Dictation never ends without a word. A recording that is silent, can't be read or isn't transcribed says so in the
+  composer's own row, with Try again, and is kept until its words are in the field. What was said lands in the draft
+  too when a call, another sound or the composer going away ends it. `promptInputDictation(_:keptIn:)` keeps a
+  recording past its composer, and `PromptInputDictation(onEvent:)` tells an app's log each step, never the words.
+- `TranscriptionModel.prepare()` fetches a language ahead of time. The composer asks for it once the microphone is allowed.
+
 - `PromptInputPhotosButton(confirms: true)`: the photo panel has an Attach button that says how many photos are
   picked. Only that attaches them; Back, or a tap outside the panel, leaves the message as it was.
 - `ChatTransport.addToolApprovalResponse(_:)` and `addToolOutput(_:)`: a transport gets the

@@ -9,14 +9,10 @@ struct AppleTranscriptionModel: TranscriptionModel, Sendable {
   let id = "apple/speech"
   let locale: Locale
 
+  func prepare() async throws { _ = try await transcriber() }
+
   func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionResponse {
-    guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
-      throw AppleTranscriptionError.unsupportedLocale(locale.identifier)
-    }
-    let transcriber = SpeechTranscriber(locale: supported, preset: .transcription)
-    if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-      try await installation.downloadAndInstall()
-    }
+    let transcriber = try await transcriber()
 
     // The analyzer reads audio from a file.
     let url = FileManager.default.temporaryDirectory
@@ -38,6 +34,18 @@ struct AppleTranscriptionModel: TranscriptionModel, Sendable {
       text: try await transcript.trimmingCharacters(in: .whitespacesAndNewlines),
       modelID: id
     )
+  }
+
+  /// Ready to use, its language on the device.
+  private func transcriber() async throws -> SpeechTranscriber {
+    guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
+      throw AppleTranscriptionError.unsupportedLocale(locale.identifier)
+    }
+    let transcriber = SpeechTranscriber(locale: supported, preset: .transcription)
+    if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+      try await installation.downloadAndInstall()
+    }
+    return transcriber
   }
 
   private func fileExtension(for mediaType: String?) -> String {
