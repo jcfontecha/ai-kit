@@ -109,6 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `Conversation`: where sent messages aren't scrolled to the top
+  (`conversationAnchorsNewUserMessagesToTop(false)`), sending one takes a reader who was further up to the end.
 - `ApprovalBanner` is one flat card in the transcript's own colors. It no longer has yellow-tinted glass and a
   warning triangle, which macOS turned gray in a window behind another. `title` is optional, and a tool waiting
   for approval shows only what will run.

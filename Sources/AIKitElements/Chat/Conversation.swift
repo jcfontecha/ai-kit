@@ -65,7 +65,7 @@ public struct Conversation<MessageView: View>: View {
     let displayMessages = displayMessages
     let visibleMessages = Array(displayMessages.suffix(min(scroller.visibleCount, displayMessages.count)))
     let rows = visibleMessages.map { message in
-      ConversationScrollRow(id: message.id, isAnchor: anchorsNewUserMessagesToTop && message.role == .user)
+      ConversationScrollRow(id: message.id, isAnchor: anchorsNewUserMessagesToTop && message.role == .user, isSent: message.role == .user)
     }
 
     #if os(iOS)
