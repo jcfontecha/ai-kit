@@ -356,6 +356,7 @@ public struct PromptInputField: View {
   @Environment(\.promptInputDictationEvents) private var dictationEvents
   @Environment(\.promptInputDraftID) private var draftID
   @Environment(\.promptInputCiteRequest) private var citeRequest
+  @Environment(\.promptInputOpens) private var opens
   @Environment(\.openURL) private var openURL
 
   private var metrics: PromptInputMetrics { chatTheme.composer.metrics }
@@ -433,7 +434,9 @@ public struct PromptInputField: View {
   }
 
   public var body: some View {
-    PromptInputLayout(isExpanded: isExpanded, fillsHeight: isFullScreen, isDictating: isDictating, metrics: metrics) {
+    PromptInputLayout(
+      isExpanded: isExpanded, fillsHeight: isFullScreen, isDictating: isDictating, startsAtEdge: opens != nil, metrics: metrics
+    ) {
       if editing != nil || showsAttachmentsRow || customHeader.isPresent || questionRequest != nil || citing != nil {
         header
           .disabled(isLocked)
@@ -473,6 +476,12 @@ public struct PromptInputField: View {
       if showsFullScreenToggle {
         fullScreenToggle
           .layoutValue(key: PromptInputSlotKey.self, value: .fullScreenToggle)
+      }
+    }
+    .background {
+      // All of the row around its controls, not only the words.
+      if let opens, isDictating == false {
+        Color.clear.contentShape(.rect).onTapGesture { opens() }.accessibilityHidden(true)
       }
     }
     .coordinateSpace(.named(Self.coordinateSpace))
@@ -599,12 +608,14 @@ public struct PromptInputField: View {
   }
 
   /// Collapsed is the resting pill: nothing typed, nothing being edited, no question, not focused.
-  /// Attachments leave it resting; the style tucks them behind it.
+  /// Attachments leave it resting; the style tucks them behind it. One that opens a larger composer
+  /// never leaves it.
   private var isExpanded: Bool {
+    guard opens == nil else { return false }
     #if os(macOS)
-    true
+    return true
     #else
-    isFocused || isFullScreen || text.isEmpty == false || customHeader.isPresent
+    return isFocused || isFullScreen || text.isEmpty == false || customHeader.isPresent
       || editing != nil || questionRequest != nil || citing != nil
       || (attachments.isEmpty == false && surfaceFocusRequest == nil)
     #endif
@@ -725,6 +736,31 @@ public struct PromptInputField: View {
 
   @ViewBuilder
   private var composerField: some View {
+    if let opens {
+      openingField(opens)
+    } else {
+      editableField
+    }
+  }
+
+  /// The draft in one line, or the placeholder. The row behind it takes the tap.
+  private func openingField(_ opens: @escaping @MainActor () -> Void) -> some View {
+    Text(text.isEmpty ? resolvedPlaceholder : text)
+      .font(.body)
+      .foregroundStyle(text.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+      .lineLimit(1)
+      .minimumScaleFactor(text.isEmpty ? 0.6 : 1)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .allowsHitTesting(false)
+      .accessibilityElement()
+      .accessibilityLabel(resolvedPlaceholder)
+      .accessibilityValue(text)
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAction { opens() }
+  }
+
+  @ViewBuilder
+  private var editableField: some View {
     textView
       .overlay(alignment: .top) {
         if fieldText.wrappedValue.isEmpty {
@@ -1007,7 +1043,8 @@ public struct PromptInputField: View {
   }
 
   private var dictationPrompt: PromptInputDictationPrompt? {
-    guard dictation.isHolding else { return nil }
+    // The composer in front says it, when two on screen have the same draft.
+    guard dictation.isHolding, dictation.isInFront(composerID) else { return nil }
     return dictation.cancelsOnRelease ? .releaseToCancel : .releaseToSend
   }
 
@@ -1805,6 +1842,8 @@ struct PromptInputLayout: Layout {
   /// One row of cancel, waveform, stop and send, whichever arrangement it came from. The bar keeps
   /// that arrangement's bottom row in place: the composer folds down onto it and unfolds from it.
   var isDictating: Bool = false
+  /// Collapsed, with no `+`, the text starts where it does expanded, rather than after a lane as wide as the controls'.
+  var startsAtEdge: Bool = false
 
   var metrics: PromptInputMetrics
 
@@ -1929,12 +1968,13 @@ struct PromptInputLayout: Layout {
       // The field spans the space between the lanes, so the placeholder sits centered between the
       // controls, `+` or not. The trailing lane widens when send shows beside the microphone; equal
       // lanes would take that width from both sides and cut a longer placeholder short.
-      let fieldWidth = max(0, width - controlLane - trailingLane)
+      let leadingLane = startsAtEdge && hasAdd == false ? metrics.textInset : controlLane
+      let fieldWidth = max(0, width - leadingLane - trailingLane)
       let fieldHeight = subview(.field)?.sizeThatFits(.init(width: fieldWidth, height: nil)).height ?? 0
       height = max(metrics.collapsedHeight, fieldHeight + 24)
       let mid = height / 2
 
-      frames[.field] = CGRect(x: controlLane, y: mid - fieldHeight / 2, width: fieldWidth, height: fieldHeight)
+      frames[.field] = CGRect(x: leadingLane, y: mid - fieldHeight / 2, width: fieldWidth, height: fieldHeight)
       frames[.add] = CGRect(x: metrics.controlInset, y: mid - control / 2, width: control, height: control)
       frames[.trailing] = CGRect(
         x: width - metrics.controlInset - trailingWidth,
@@ -1977,7 +2017,6 @@ private struct StandardPromptInput: View {
 
   @Environment(\.chatTheme) private var chatTheme
   @Environment(\.promptInputQuestion) private var questionStore
-  @Environment(\.promptInputDictationModel) private var dictationModel
 
   private var cornerRadius: CGFloat { chatTheme.composer.metrics.surfaceCornerRadius }
   private let bottomInset: CGFloat = 4
@@ -1986,7 +2025,6 @@ private struct StandardPromptInput: View {
   private let compactInset: CGFloat = 12
 
   @State private var fieldIsExpanded = false
-  @State private var dictationPrompt: PromptInputDictationPrompt?
   @State private var surfaceFocusRequest = 0
 
   /// The field reports itself open a frame late; a question opens it in the same frame, so the
@@ -2076,10 +2114,7 @@ private struct StandardPromptInput: View {
       onStop: configuration.onStop
     )
     .environment(\.promptInputSurfaceFocusRequest, chatTheme.composer.fill == nil ? surfaceFocusRequest : nil)
-    .onPreferenceChange(PromptInputExpandedKey.self) { fieldIsExpanded = $0 }
-    .onPreferenceChange(PromptInputDictationPromptKey.self) { prompt in
-      withAnimation(.smooth(duration: 0.3)) { dictationPrompt = prompt }
-    })
+    .onPreferenceChange(PromptInputExpandedKey.self) { fieldIsExpanded = $0 })
     // Behind the glass, over the conversation, framed like the surface.
     .background(alignment: .topLeading) {
       if chatTheme.composer.fill == nil {
@@ -2095,14 +2130,7 @@ private struct StandardPromptInput: View {
     // Out here, so the glass grows and shrinks with the question rather than snapping to its size.
     .animation(.smooth(duration: 0.4), value: questionStore.activeRequest?.id)
     .padding(.bottom, bottomInset)
-    // Behind the composer, so its glass sits on the blur. There only while it shows something: the
-    // blur's paused animators kept under every resting composer stall XCTest's wait for an idle app.
-    .background {
-      if dictationModel != nil, dictationPrompt != nil {
-        PromptInputDictationPromptView(prompt: dictationPrompt)
-          .transition(.opacity)
-      }
-    }
+    .promptInputDictationPrompt()
     // The bar keeps room above the composer for the cards, so accessories and the scroll-to-latest
     // arrow ride above them and the conversation's last line clears them.
     .padding(.top, showsPeek ? PromptInputAttachmentPeekLayout.reservedHeight : 0)
@@ -2205,6 +2233,18 @@ extension EnvironmentValues {
   }
 }
 
+private struct PromptInputOpensKey: EnvironmentKey {
+  static var defaultValue: (@MainActor () -> Void)? { nil }
+}
+
+extension EnvironmentValues {
+  /// Opens the larger composer this one stands for.
+  var promptInputOpens: (@MainActor () -> Void)? {
+    get { self[PromptInputOpensKey.self] }
+    set { self[PromptInputOpensKey.self] = newValue }
+  }
+}
+
 /// Custom header content (such as host-defined attachment chips) placed above the text field
 /// inside `StandardPromptInputStyle`. When `isPresent` is `true`, the composer stays open and
 /// allows sending even before text is typed.
@@ -2230,6 +2270,13 @@ public extension View {
   /// sheet the action closes leaves together with it.
   func promptInputSendLabel(_ label: String?) -> some View {
     environment(\.promptInputSendLabel, label)
+  }
+
+  /// Keeps the composer in one row, its draft on one line, for a field that stands for a larger composer somewhere else,
+  /// such as in a sheet. A tap on the row calls `action`, which opens that one; nothing is typed here. The microphone
+  /// and send work in place: `onSend` gets the draft, typed or said.
+  func promptInputOpens(_ action: @escaping @MainActor () -> Void) -> some View {
+    environment(\.promptInputOpens, action)
   }
 
   /// Places custom header content (e.g., host attachment chips) above the composer text field

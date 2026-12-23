@@ -24,6 +24,13 @@ public extension View {
   func promptInputDraftID(_ id: (any Hashable & Sendable)?) -> some View {
     environment(\.promptInputDraftID, id.map { AnyHashable($0) })
   }
+
+  /// Says above this view what letting go of the microphone does while it is held: "Release to send", or to cancel. For
+  /// a host that draws its own surface around a `PromptInputField`; it goes outside of that surface.
+  /// `StandardPromptInputStyle` has it already.
+  func promptInputDictationPrompt() -> some View {
+    modifier(PromptInputDictationPromptModifier())
+  }
 }
 
 /// What happened to a dictation, for an app's own log. Never what was said.
@@ -320,6 +327,9 @@ final class PromptInputDictation {
     }
   }
 
+  /// Of the composers on screen with this draft, the words go to this one.
+  func isInFront(_ id: UUID) -> Bool { composers.last?.id == id }
+
   /// A composer that went away is kept only for words on their way to its draft, and a draft's dictation only while there
   /// is something in it.
   private func letGo() {
@@ -566,6 +576,25 @@ struct PromptInputDictationPromptKey: PreferenceKey {
 
   static func reduce(value: inout PromptInputDictationPrompt?, nextValue: () -> PromptInputDictationPrompt?) {
     value = value ?? nextValue()
+  }
+}
+
+private struct PromptInputDictationPromptModifier: ViewModifier {
+  @State private var prompt: PromptInputDictationPrompt?
+
+  func body(content: Content) -> some View {
+    content
+      .onPreferenceChange(PromptInputDictationPromptKey.self) { prompt in
+        withAnimation(.smooth(duration: 0.3)) { self.prompt = prompt }
+      }
+      // Behind the composer, so its glass sits on the blur. There only while it shows something: the
+      // blur's paused animators kept under every resting composer stall XCTest's wait for an idle app.
+      .background {
+        if prompt != nil {
+          PromptInputDictationPromptView(prompt: prompt)
+            .transition(.opacity)
+        }
+      }
   }
 }
 
