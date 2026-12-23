@@ -9,14 +9,10 @@ struct AppleTranscriptionModel: TranscriptionModel, Sendable {
   let id = "apple/speech"
   let locale: Locale
 
+  func prepare() async throws { _ = try await transcriber() }
+
   func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionResponse {
-    guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
-      throw AppleTranscriptionError.unsupportedLocale(locale.identifier)
-    }
-    let transcriber = SpeechTranscriber(locale: supported, preset: .transcription)
-    if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-      try await installation.downloadAndInstall()
-    }
+    let transcriber = try await transcriber()
 
     // The analyzer reads audio from a file.
     let url = FileManager.default.temporaryDirectory
@@ -40,6 +36,15 @@ struct AppleTranscriptionModel: TranscriptionModel, Sendable {
     )
   }
 
+  /// Ready to use, its language on the device.
+  private func transcriber() async throws -> SpeechTranscriber {
+    guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
+      throw AppleTranscriptionError.unsupportedLocale(locale.identifier)
+    }
+    try await AppleSpeechLanguages.shared.fetch(supported)
+    return SpeechTranscriber(locale: supported, preset: .transcription)
+  }
+
   private func fileExtension(for mediaType: String?) -> String {
     switch mediaType?.lowercased() {
     case "audio/mpeg", "audio/mp3": "mp3"
@@ -60,6 +65,26 @@ public enum AppleTranscriptionError: Error, Equatable, LocalizedError {
     switch self {
     case .unsupportedLocale(let identifier):
       "On-device transcription doesn't support \(identifier)."
+    }
+  }
+}
+
+/// Fetches each language once, for everything that waits for it. One that couldn't be fetched is tried again the next time.
+private actor AppleSpeechLanguages {
+  static let shared = AppleSpeechLanguages()
+  private var fetches: [String: Task<Void, any Error>] = [:]
+
+  func fetch(_ locale: Locale) async throws {
+    let fetch = fetches[locale.identifier] ?? Task {
+      let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
+      try await AssetInventory.assetInstallationRequest(supporting: [transcriber])?.downloadAndInstall()
+    }
+    fetches[locale.identifier] = fetch
+    do {
+      try await fetch.value
+    } catch {
+      if fetches[locale.identifier] == fetch { fetches[locale.identifier] = nil }
+      throw error
     }
   }
 }
