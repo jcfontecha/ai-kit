@@ -41,11 +41,8 @@ struct AppleTranscriptionModel: TranscriptionModel, Sendable {
     guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
       throw AppleTranscriptionError.unsupportedLocale(locale.identifier)
     }
-    let transcriber = SpeechTranscriber(locale: supported, preset: .transcription)
-    if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-      try await installation.downloadAndInstall()
-    }
-    return transcriber
+    try await AppleSpeechLanguages.shared.fetch(supported)
+    return SpeechTranscriber(locale: supported, preset: .transcription)
   }
 
   private func fileExtension(for mediaType: String?) -> String {
@@ -68,6 +65,26 @@ public enum AppleTranscriptionError: Error, Equatable, LocalizedError {
     switch self {
     case .unsupportedLocale(let identifier):
       "On-device transcription doesn't support \(identifier)."
+    }
+  }
+}
+
+/// Fetches each language once, for everything that waits for it. One that couldn't be fetched is tried again the next time.
+private actor AppleSpeechLanguages {
+  static let shared = AppleSpeechLanguages()
+  private var fetches: [String: Task<Void, any Error>] = [:]
+
+  func fetch(_ locale: Locale) async throws {
+    let fetch = fetches[locale.identifier] ?? Task {
+      let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
+      try await AssetInventory.assetInstallationRequest(supporting: [transcriber])?.downloadAndInstall()
+    }
+    fetches[locale.identifier] = fetch
+    do {
+      try await fetch.value
+    } catch {
+      if fetches[locale.identifier] == fetch { fetches[locale.identifier] = nil }
+      throw error
     }
   }
 }

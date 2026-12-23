@@ -73,9 +73,9 @@ protocol PromptInputRecorder: AnyObject {
   /// How long it has recorded, until it is stopped.
   var currentTime: TimeInterval { get }
   func decibels() -> Float
-  /// Ends the recording and reads it.
-  func take() throws -> Data
-  /// Ends it, if it still records, and removes its file.
+  func stop()
+  /// The recording, once it is stopped. Its file stays until it is discarded.
+  func read() throws -> Data
   func discard()
 }
 
@@ -92,7 +92,10 @@ private final class PromptInputMicrophone: PromptInputRecorder {
       AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
     ])
     recorder.isMeteringEnabled = true
-    guard recorder.record() else { throw PromptInputDictationError.microphoneUnavailable }
+    guard recorder.record() else {
+      recorder.deleteRecording()
+      throw PromptInputDictationError.microphoneUnavailable
+    }
   }
 
   var isRecording: Bool { recorder.isRecording }
@@ -103,14 +106,54 @@ private final class PromptInputMicrophone: PromptInputRecorder {
     return recorder.averagePower(forChannel: 0)
   }
 
-  func take() throws -> Data {
-    recorder.stop()
-    return try Data(contentsOf: recorder.url)
-  }
+  func stop() { recorder.stop() }
+
+  func read() throws -> Data { try Data(contentsOf: recorder.url) }
 
   func discard() {
     recorder.stop()
     recorder.deleteRecording()
+  }
+}
+
+/// The app's sound, while somebody dictates. One dictation has it at a time.
+@MainActor
+private enum PromptInputSound {
+  private static weak var owner: PromptInputDictation?
+  #if os(iOS)
+  /// What the app's sound was for before.
+  private static var before: (category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions)?
+  #endif
+
+  /// Another dictation that still records ends with what it has.
+  static func take(for dictation: PromptInputDictation) throws {
+    if let owner, owner !== dictation { owner.finish(.insert) }
+    #if os(iOS)
+    let session = AVAudioSession.sharedInstance()
+    if owner == nil { before = (session.category, session.mode, session.categoryOptions) }
+    #endif
+    owner = dictation
+    try claim()
+  }
+
+  static func claim() throws {
+    #if os(iOS)
+    let session = AVAudioSession.sharedInstance()
+    try session.setCategory(.record, mode: .default)
+    try session.setActive(true)
+    #endif
+  }
+
+  /// Other apps' audio resumes, and the app's own is for what it was. Failing at either changes nothing for the dictation.
+  static func giveBack(from dictation: PromptInputDictation) {
+    guard owner === dictation else { return }
+    owner = nil
+    #if os(iOS)
+    let session = AVAudioSession.sharedInstance()
+    try? session.setActive(false, options: .notifyOthersOnDeactivation)
+    if let before { try? session.setCategory(before.category, mode: before.mode, options: before.options) }
+    before = nil
+    #endif
   }
 }
 
@@ -127,7 +170,8 @@ public final class PromptInputDictation {
     /// Something else took the microphone or changed how the app uses sound.
     case disturbed(String)
     /// How long it recorded in seconds, for how long the person saw it record, and the loudest it got in decibels:
-    /// about -50 is quiet speech, and -120 or less is a microphone that gave nothing.
+    /// about -50 is quiet speech, and -120 or less is a microphone that gave nothing. No bytes is a file that couldn't
+    /// be read.
     case stopped(recorded: Double, seen: Double, loudest: Double, bytes: Int)
     /// The words came, so many letters, after so many seconds.
     case transcribed(letters: Int, after: Double)
@@ -138,9 +182,8 @@ public final class PromptInputDictation {
   enum Failure: Equatable {
     /// There is no recording: the microphone couldn't be used.
     case notRecorded
-    /// The recording is silent.
+    /// No words came, and it was quiet all along. The recording is kept, as the next one is.
     case heardNothing
-    /// The recording is kept for another try.
     case notTranscribed
 
     var text: String {
@@ -187,7 +230,7 @@ public final class PromptInputDictation {
   /// Quieter than this all along, nobody spoke into the microphone.
   static let silence: Double = -50
   /// Longer than this without words, transcribing has failed.
-  private static let patience: Duration = .seconds(90)
+  @ObservationIgnored private let patience: Duration
 
   @ObservationIgnored private let onEvent: @MainActor (Event) -> Void
   @ObservationIgnored private var composer: Composer?
@@ -195,25 +238,30 @@ public final class PromptInputDictation {
   @ObservationIgnored private var composers = 0
   @ObservationIgnored private let record: @MainActor () throws -> any PromptInputRecorder
   @ObservationIgnored private var recorder: (any PromptInputRecorder)?
-  @ObservationIgnored private var recording: Data?
+  /// How long it had recorded when it was last seen to.
+  @ObservationIgnored private var length: TimeInterval = 0
+  /// The sound was taken back once from the rest of the app.
+  @ObservationIgnored private var hasReclaimed = false
+  /// Goes up as an attempt at transcribing ends, so what comes later of it is dropped.
+  @ObservationIgnored private var attempt = 0
   @ObservationIgnored private var loudest = -160.0
   @ObservationIgnored private var started = Date()
   @ObservationIgnored private var meterTask: Task<Void, Never>?
   @ObservationIgnored private var transcriptionTask: Task<Void, Never>?
+  @ObservationIgnored private var patienceTask: Task<Void, Never>?
   @ObservationIgnored private var preparation: Task<Void, Never>?
   @ObservationIgnored private var watching: [Task<Void, Never>] = []
 
   public convenience init(onEvent: @escaping @MainActor (Event) -> Void = { _ in }) {
-    self.init(onEvent: onEvent) {
-      #if os(iOS)
-      try Self.takeSession()
-      #endif
-      return try PromptInputMicrophone()
-    }
+    self.init(onEvent: onEvent) { try PromptInputMicrophone() }
   }
 
-  init(onEvent: @escaping @MainActor (Event) -> Void, record: @escaping @MainActor () throws -> any PromptInputRecorder) {
+  init(
+    onEvent: @escaping @MainActor (Event) -> Void, patience: Duration = .seconds(90),
+    record: @escaping @MainActor () throws -> any PromptInputRecorder
+  ) {
     self.onEvent = onEvent
+    self.patience = patience
     self.record = record
   }
 
@@ -271,19 +319,19 @@ public final class PromptInputDictation {
 
   /// Starts recording for `destination`. The microphone permission must already be granted.
   func start(for destination: PromptInputDictationDestination, in composer: Composer) {
-    guard phase == .idle || phase == .failed(.notRecorded) || phase == .failed(.heardNothing) else { return }
+    guard phase == .idle || phase == .failed(.notRecorded) else { return }
     self.composer = composer
     self.destination = destination
-    recording = nil
     levels = []
     loudest = -160
+    length = 0
+    hasReclaimed = false
     started = Date()
     newestLevelDate = started
     do {
+      try PromptInputSound.take(for: self)
       recorder = try record()
     } catch {
-      // Not recording after all: hand the session back so other apps' audio resumes.
-      Self.releaseSession()
       onEvent(.couldNotStart(Self.name(of: error)))
       return fail(.notRecorded)
     }
@@ -294,8 +342,8 @@ public final class PromptInputDictation {
     meterTask = Task { [weak self] in
       while Task.isCancelled == false {
         try? await Task.sleep(for: .seconds(Self.levelInterval))
-        guard Task.isCancelled == false else { return }
-        self?.readLevel()
+        guard Task.isCancelled == false, let self else { return }
+        readLevel()
       }
     }
   }
@@ -303,61 +351,60 @@ public final class PromptInputDictation {
   /// Stops recording, if it still is, and transcribes the recording.
   func finish(_ outcome: PromptInputDictationOutcome, in composer: Composer? = nil) {
     if let composer { self.composer = composer }
-    if phase == .recording {
-      do {
-        recording = try stopRecording()
-      } catch {
-        onEvent(.failed("recording: \(Self.name(of: error))"))
-        return fail(.notRecorded)
-      }
-    } else if phase != .failed(.notTranscribed) { return }
-    guard let recording, let model = self.composer?.model else { return }
+    let isFirst = phase == .recording
+    guard isFirst || phase == .failed(.notTranscribed) || phase == .failed(.heardNothing), let recorder else { return }
+    let recorded = recorder.isRecording ? recorder.currentTime : length, seen = Date().timeIntervalSince(started)
+    if isFirst { stopRecording() }
+    let recording = Result { try recorder.read() }
+    if isFirst { onEvent(.stopped(recorded: recorded, seen: seen, loudest: loudest, bytes: (try? recording.get())?.count ?? 0)) }
+    guard case .success(let audio) = recording, let model = self.composer?.model else {
+      if case .failure(let error) = recording { onEvent(.failed("recording: \(Self.name(of: error))")) }
+      return fail(.notTranscribed)
+    }
     isHolding = false
     cancelsOnRelease = false
     phase = .transcribing(outcome)
-    let start = Date()
+    transcribe(audio, with: model, for: outcome)
+  }
+
+  private func transcribe(_ audio: Data, with model: any TranscriptionModel, for outcome: PromptInputDictationOutcome) {
+    let attempt = attempt, start = Date()
+    // It fails when its time is up, whether or not the model lets go of it.
+    patienceTask = Task { [weak self, patience] in
+      try? await Task.sleep(for: patience)
+      guard Task.isCancelled == false, let self, attempt == self.attempt else { return }
+      onEvent(.failed("transcribing: took too long"))
+      fail(.notTranscribed)
+    }
     transcriptionTask = Task {
       do {
-        let text = try await Self.transcribe(recording, with: model)
-        guard Task.isCancelled == false else { return }
+        let response = try await model.transcribe(TranscriptionRequest(audio: audio, mediaType: "audio/mp4"))
+        guard attempt == self.attempt else { return }
+        let text = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
         onEvent(.transcribed(letters: text.count, after: Date().timeIntervalSince(start)))
-        guard text.isEmpty == false else { return fail(loudest < Self.silence ? .heardNothing : .notTranscribed) }
+        guard text.isEmpty == false else {
+          let isQuiet = loudest < Self.silence
+          onEvent(.failed(isQuiet ? "no words, and it was quiet" : "no words, though it wasn't quiet"))
+          return fail(isQuiet ? .heardNothing : .notTranscribed)
+        }
         // Whichever composer is on screen by now. Without one, nobody sees it being sent.
         self.composer?.deliver(text, composers == 0 ? .insert : outcome)
       } catch {
-        guard Task.isCancelled == false else { return }
+        guard attempt == self.attempt else { return }
         onEvent(.failed("transcribing: \(Self.name(of: error))"))
         fail(.notTranscribed)
       }
     }
   }
 
-  private nonisolated static func transcribe(_ recording: Data, with model: any TranscriptionModel) async throws -> String {
-    try await withThrowingTaskGroup(of: String.self) { group in
-      group.addTask {
-        try await model.transcribe(TranscriptionRequest(audio: recording, mediaType: "audio/mp4")).text
-          .trimmingCharacters(in: .whitespacesAndNewlines)
-      }
-      group.addTask {
-        try await Task.sleep(for: patience)
-        throw PromptInputDictationError.tookTooLong
-      }
-      defer { group.cancelAll() }
-      return try await group.next() ?? ""
-    }
-  }
-
-  /// Another go: at the recording when there is one with something in it, or at talking.
+  /// Another go at the recording, or at the microphone when there is none.
   func tryAgain(in composer: Composer) {
-    if phase == .failed(.notTranscribed) {
-      finish(.insert, in: composer)
-    } else {
-      start(for: destination, in: composer)
-    }
+    if recorder == nil { start(for: destination, in: composer) } else { finish(.insert, in: composer) }
   }
 
   private func fail(_ failure: Failure) {
-    endRecording()
+    endAttempt()
+    stopRecording()
     isHolding = false
     cancelsOnRelease = false
     phase = .failed(failure)
@@ -368,41 +415,37 @@ public final class PromptInputDictation {
   /// Throws the recording away, whatever it was doing.
   func cancel() {
     if isActive { onEvent(.cancelled) }
-    transcriptionTask?.cancel()
     reset()
   }
 
-  /// Back to rest, once the transcript has been delivered.
+  /// Back to rest, once the transcript has been delivered. Only here does the recording go.
   func reset() {
-    endRecording()
-    transcriptionTask = nil
-    recording = nil
+    endAttempt()
+    stopRecording()
+    recorder?.discard()
+    recorder = nil
     phase = .idle
     isHolding = false
     cancelsOnRelease = false
     letGo()
   }
 
-  private func stopRecording() throws -> Data {
-    guard let recorder else { throw PromptInputDictationError.microphoneUnavailable }
-    // It is 0 once it has stopped.
-    let recorded = recorder.currentTime, seen = Date().timeIntervalSince(started)
-    defer { endRecording() }
-    let data = try recorder.take()
-    onEvent(.stopped(recorded: recorded, seen: seen, loudest: loudest, bytes: data.count))
-    return data
+  private func endAttempt() {
+    attempt += 1
+    transcriptionTask?.cancel()
+    transcriptionTask = nil
+    patienceTask?.cancel()
+    patienceTask = nil
   }
 
-  /// The microphone is let go of, and its file is gone.
-  private func endRecording() {
+  /// The microphone is let go of. What it recorded stays.
+  private func stopRecording() {
     meterTask?.cancel()
     meterTask = nil
     for task in watching { task.cancel() }
     watching = []
-    guard let recorder else { return }
-    recorder.discard()
-    self.recorder = nil
-    Self.releaseSession()
+    recorder?.stop()
+    PromptInputSound.giveBack(from: self)
   }
 
   private func readLevel() {
@@ -412,6 +455,7 @@ public final class PromptInputDictation {
       onEvent(.disturbed("the recording stopped by itself"))
       return finish(.insert)
     }
+    length = recorder.currentTime
     let decibels = recorder.decibels()
     loudest = max(loudest, Double(decibels))
     levels.append(Self.level(decibels: decibels))
@@ -428,35 +472,26 @@ public final class PromptInputDictation {
     watching = [
       Task { [weak self] in
         for await note in center.notifications(named: AVAudioSession.interruptionNotification).map({ $0.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt }) {
-          guard note == AVAudioSession.InterruptionType.began.rawValue, let self, phase == .recording else { continue }
+          guard let self else { return }
+          guard note == AVAudioSession.InterruptionType.began.rawValue, phase == .recording else { continue }
           onEvent(.disturbed("interrupted"))
           finish(.insert)
         }
       },
       Task { [weak self] in
         for await reason in center.notifications(named: AVAudioSession.routeChangeNotification).map({ $0.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt }) {
-          guard let self, phase == .recording else { continue }
+          guard let self else { return }
+          guard phase == .recording else { continue }
           let session = AVAudioSession.sharedInstance()
           onEvent(.disturbed("route \(reason ?? 0), \(session.category.rawValue), \(session.currentRoute.inputs.first?.portType.rawValue ?? "no input")"))
-          if session.category != .record { try? Self.takeSession() }
+          guard session.category != .record else { continue }
+          // Back once. Whoever takes it again has more use for it, and what was said until then is kept.
+          if hasReclaimed { return finish(.insert) }
+          hasReclaimed = true
+          try? PromptInputSound.claim()
         }
       },
     ]
-    #endif
-  }
-
-  #if os(iOS)
-  private static func takeSession() throws {
-    let session = AVAudioSession.sharedInstance()
-    try session.setCategory(.record, mode: .default)
-    try session.setActive(true)
-  }
-  #endif
-
-  private static func releaseSession() {
-    #if os(iOS)
-    // Other apps' audio resumes; failing to hand the session back changes nothing for this app.
-    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     #endif
   }
 
@@ -482,7 +517,6 @@ public final class PromptInputDictation {
 
 enum PromptInputDictationError: Error {
   case microphoneUnavailable
-  case tookTooLong
 }
 
 /// What the composer says above itself while the microphone is held.

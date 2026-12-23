@@ -50,14 +50,30 @@ final class PromptInputDictationKeepingTests: XCTestCase {
     var currentTime: TimeInterval = 12
     var level: Float = -20
     var file: Data? = Data("spoken".utf8)
+    private(set) var isGone = false
 
     func decibels() -> Float { level }
-    func take() throws -> Data {
-      isRecording = false
-      guard let file else { throw CocoaError(.fileReadNoSuchFile) }
+    func stop() { (isRecording, currentTime) = (false, 0) }
+    func read() throws -> Data {
+      guard let file, !isGone else { throw CocoaError(.fileReadNoSuchFile) }
       return file
     }
-    func discard() { isRecording = false }
+    func discard() {
+      stop()
+      isGone = true
+    }
+  }
+
+  /// Never answers, and never lets go.
+  private struct Stuck: TranscriptionModel {
+    let id = "stuck"
+    let answer = AsyncStream<String>.makeStream()
+
+    func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionResponse {
+      let stream = answer.stream
+      let words = await Task.detached { await stream.first { _ in true } }.value
+      return TranscriptionResponse(text: words ?? "")
+    }
   }
 
   private actor Model: TranscriptionModel {
@@ -78,9 +94,11 @@ final class PromptInputDictationKeepingTests: XCTestCase {
   private var delivered: [String] = []
   private var outcomes: [PromptInputDictationOutcome] = []
 
-  private func dictation(_ model: Model) -> (PromptInputDictation, PromptInputDictation.Composer) {
+  private func dictation(
+    _ model: any TranscriptionModel, patience: Duration = .seconds(90)
+  ) -> (PromptInputDictation, PromptInputDictation.Composer) {
     recorder = Recorder()
-    let dictation = PromptInputDictation(onEvent: { self.events.append($0) }) { self.recorder }
+    let dictation = PromptInputDictation(onEvent: { self.events.append($0) }, patience: patience) { self.recorder }
     let composer = PromptInputDictation.Composer(model: model) { [weak dictation] text, outcome in
       self.delivered.append(text)
       self.outcomes.append(outcome)
@@ -109,6 +127,7 @@ final class PromptInputDictationKeepingTests: XCTestCase {
     XCTAssertEqual(events.first, .started)
     XCTAssertTrue(events.contains { if case .stopped(recorded: 12, _, _, bytes: 6) = $0 { true } else { false } })
     XCTAssertTrue(events.contains { if case .transcribed(letters: 21, _) = $0 { true } else { false } })
+    XCTAssertTrue(recorder.isGone)
   }
 
   func testNoWordsIsSaid() async throws {
@@ -127,17 +146,19 @@ final class PromptInputDictationKeepingTests: XCTestCase {
     XCTAssertEqual(heard, [Data("spoken".utf8), Data("spoken".utf8)])
   }
 
-  func testASilentMicrophoneIsSaid() async throws {
-    let (dictation, composer) = dictation(Model(.success(""), .success("Hello.")))
+  func testASilentRecordingIsSaidAndKept() async throws {
+    let (dictation, composer) = dictation(Model(.success(" "), .success("Very quietly.")))
     recorder.level = -160
     dictation.start(for: .draft, in: composer)
     try await until { dictation.levels.isEmpty == false }
     dictation.finish(.send)
     try await until { dictation.phase == .failed(.heardNothing) }
-    // There is nothing in it to try again with, so it records anew.
-    recorder = Recorder()
+    XCTAssertTrue(events.contains(.failed("no words, and it was quiet")))
+    // How loud it was doesn't prove that nobody spoke.
+    XCTAssertFalse(recorder.isGone)
     dictation.tryAgain(in: composer)
-    XCTAssertEqual(dictation.phase, .recording)
+    try await until { dictation.phase == .idle }
+    XCTAssertEqual(delivered, ["Very quietly."])
   }
 
   func testAFailureKeepsTheRecording() async throws {
@@ -153,12 +174,46 @@ final class PromptInputDictationKeepingTests: XCTestCase {
     XCTAssertEqual(delivered, ["Kept."])
   }
 
-  func testAFileThatCannotBeReadIsSaid() {
-    let (dictation, composer) = dictation(Model())
+  func testAFileThatCannotBeReadIsKept() async throws {
+    let (dictation, composer) = dictation(Model(.success("There after all.")))
     recorder.file = nil
     dictation.start(for: .draft, in: composer)
     dictation.finish(.insert)
-    XCTAssertEqual(dictation.phase, .failed(.notRecorded))
+    XCTAssertEqual(dictation.phase, .failed(.notTranscribed))
+    XCTAssertTrue(events.contains { if case .stopped(recorded: 12, _, _, bytes: 0) = $0 { true } else { false } })
+    XCTAssertTrue(events.contains { if case .failed(let why) = $0 { why.hasPrefix("recording: ") } else { false } })
+    recorder.file = Data("spoken".utf8)
+    dictation.tryAgain(in: composer)
+    try await until { dictation.phase == .idle }
+    XCTAssertEqual(delivered, ["There after all."])
+  }
+
+  func testAModelThatNeverAnswersFailsInTime() async throws {
+    let model = Stuck()
+    let (dictation, composer) = dictation(model, patience: .milliseconds(100))
+    dictation.start(for: .draft, in: composer)
+    dictation.finish(.insert)
+    try await until { dictation.phase == .failed(.notTranscribed) }
+    XCTAssertFalse(recorder.isGone)
+    // What it says after all is of an attempt that is over.
+    model.answer.continuation.yield("Too late.")
+    try await Task.sleep(for: .milliseconds(50))
+    XCTAssertEqual(dictation.phase, .failed(.notTranscribed))
+    XCTAssertTrue(delivered.isEmpty)
+    dictation.cancel()
+    XCTAssertTrue(recorder.isGone)
+  }
+
+  func testOneRecordsAtATime() async throws {
+    let (first, composer) = dictation(Model(.success("The first.")))
+    first.start(for: .draft, in: composer)
+    let second = PromptInputDictation(onEvent: { _ in }) { Recorder() }
+    second.start(for: .draft, in: composer)
+    XCTAssertEqual(second.phase, .recording)
+    try await until { first.phase == .idle }
+    XCTAssertEqual(delivered, ["The first."])
+    XCTAssertEqual(second.phase, .recording)
+    second.cancel()
   }
 
   func testAMicrophoneThatDoesNotStartIsSaid() {
@@ -171,9 +226,12 @@ final class PromptInputDictationKeepingTests: XCTestCase {
   func testWhatWasSaidLandsWhenSomethingElseStopsTheMicrophone() async throws {
     let (dictation, composer) = dictation(Model(.success("Until the call.")))
     dictation.start(for: .draft, in: composer)
-    recorder.isRecording = false
+    try await until { dictation.levels.isEmpty == false }
+    recorder.stop()
     try await until { dictation.phase == .idle }
     XCTAssertEqual(delivered, ["Until the call."])
+    // As long as it had recorded, though it says 0 by then.
+    XCTAssertTrue(events.contains { if case .stopped(recorded: 12, _, _, _) = $0 { true } else { false } })
     XCTAssertEqual(outcomes, [.insert])
   }
 

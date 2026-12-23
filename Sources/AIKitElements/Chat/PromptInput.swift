@@ -450,7 +450,8 @@ public struct PromptInputField: View {
         }
         .accessibilityHidden(isDictating)
         .layoutValue(key: PromptInputSlotKey.self, value: .field)
-      if (showsAddButton || isDictating || showsRestingControl), questionRequest == nil, citing == nil {
+      // Dictating, it is the way to cancel, with a question in the composer too.
+      if isDictating || ((showsAddButton || showsRestingControl) && questionRequest == nil && citing == nil) {
         leadingControl
           .layoutValue(key: PromptInputSlotKey.self, value: .add)
       }
