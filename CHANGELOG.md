@@ -111,6 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `conversationWorkLine(_:)`: the line's text is as large as the reply's (`.body`, was `.subheadline`).
 - `ApprovalBanner` is one flat card in the transcript's own colors. It no longer has yellow-tinted glass and a
   warning triangle, which macOS turned gray in a window behind another. `title` is optional, and a tool waiting
   for approval shows only what will run.

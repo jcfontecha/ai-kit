@@ -20,7 +20,7 @@ extension EnvironmentValues {
 
 public extension View {
   /// Shows a turn's work as one plain line with a circular loader, for a chat whose people don't want to follow
-  /// the tools.
+  /// the tools. Its text is as large as the reply's.
   ///
   /// The line is there from the moment a message is sent, its words change in place as the work goes on, and
   /// nothing of it stays once the reply is written. Tool calls and reasoning aren't drawn at all, during the turn
@@ -104,7 +104,7 @@ struct ConversationWorkLineView: View {
     HStack(spacing: 9) {
       CircularLoader()
       Text(words)
-        .font(.subheadline)
+        .font(.body)
         .foregroundStyle(.secondary)
         .lineLimit(1)
         .id(words)
