@@ -110,6 +110,7 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
     }
 
     context.coordinator.fillsHeight = fillsHeight
+    context.coordinator.maxVisibleLines = maxVisibleLines
     context.coordinator.updateHeight(for: uiView)
     DispatchQueue.main.async {
       context.coordinator.updateHeight(for: uiView)
@@ -148,7 +149,7 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
     @Binding private var text: String
     @Binding private var measuredHeight: CGFloat
     @Binding private var contentHeight: CGFloat
-    private let maxVisibleLines: Int
+    var maxVisibleLines: Int
     var fillsHeight: Bool = false
     let onPasteImages: (([UIImage]) -> Void)?
     let onEditingChanged: ((Bool) -> Void)?
@@ -340,6 +341,7 @@ public struct PromptInputField: View {
   public var onStop: () -> Void
 
   @Environment(\.promptInputSurfaceFocusRequest) private var surfaceFocusRequest
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.chatSheetDetentSelection) private var chatSheetDetentSelection
   @Environment(\.chatSheetSupportedDetents) private var chatSheetSupportedDetents
   @Environment(\.chatSheetKeepsExpandedOnSend) private var chatSheetKeepsExpandedOnSend
@@ -739,7 +741,8 @@ public struct PromptInputField: View {
       text: fieldText,
       measuredHeight: $iOSTextViewHeight,
       contentHeight: $iOSTextContentHeight,
-      maxVisibleLines: 8,
+      // Eight lines of the largest text are taller than what the keyboard leaves, and push the controls under it.
+      maxVisibleLines: dynamicTypeSize.isAccessibilitySize ? 4 : 8,
       fillsHeight: isFullScreen,
       textSource: fieldTextSource,
       focusRequestToken: resolvedFocusRequestToken,
@@ -964,6 +967,7 @@ public struct PromptInputField: View {
           PromptInputDictationSpinner()
         } else {
           Image(systemName: "arrow.up")
+            .dynamicTypeSize(.large)
             .frame(width: metrics.circleGlyphSize, height: metrics.circleGlyphSize)
         }
       }
@@ -1284,6 +1288,7 @@ public struct PromptInputField: View {
             .transition(sendLabelTransition)
         } else {
           Image(systemName: "arrow.up")
+            .dynamicTypeSize(.large)
             .frame(width: metrics.circleGlyphSize, height: metrics.circleGlyphSize)
             .transition(sendLabelTransition)
         }
@@ -1349,6 +1354,7 @@ public struct PromptInputField: View {
   ) -> some View {
     Button(action: action) {
       Image(systemName: symbol)
+        .dynamicTypeSize(.large)
         .frame(width: metrics.circleGlyphSize, height: metrics.circleGlyphSize)
         .padding(controlIconPadding)
         .foregroundStyle(isEnabled ? AnyShapeStyle(enabledControlForeground) : AnyShapeStyle(.tertiary))

@@ -73,7 +73,8 @@ slider for its reasoning level below; the title opens a list of the other models
 over the keyboard without dismissing it.
 
 `PromptInputPhotosButton` turns the menu into a photo panel; the photos picked come back as
-images when it closes.
+images when it closes. With `confirms: true` the panel has an Attach button that says how many are
+picked, and closing it any other way leaves the message as it was.
 
 ```swift
 @State private var model = PromptInputModelSelection(modelID: "gpt-5", reasoningLevel: "High")
