@@ -147,17 +147,18 @@ Conversation(messages: chat.messages, status: chat.status)
   .chatComposer(text: $composerText, status: chat.status, attachments: $attachments, onSend: send, onStop: stop)
 ```
 
-### Work as one line
+### Work as plain lines
 
-A reply draws its tool calls and reasoning as rows. For people who don't want to follow the tools, `conversationWorkLine`
-shows all of it as one plain line with a circular loader. The line is there from the moment a message is sent, its words
-change in place, and nothing of it stays once the reply is written. A call waiting for approval still shows.
+A reply draws its tool calls and reasoning as rows. For people who don't want to follow the tools, `conversationWorkLines`
+shows the work as plain lines in your own words, from the moment a message is sent. The last four show, with a circular
+loader after the one going on. At the reply's first words they fold into a `Worked for 40s` header, which opens to all of
+them. Your `data-*` parts stay in sight, and so does a call waiting for approval.
 
 ```swift
 Conversation(messages: chat.messages, status: chat.status)
-  .conversationWorkLine { reply in
-    // `reply` is the answer so far, nil until it has started.
-    words(for: reply)
+  .conversationWorkLines { reply in
+    // `reply` is a stretch of the answer's work, nil until it has started.
+    ConversationWork(lines: lines(for: reply), isStopped: chat.wasStopped)
   }
 ```
 

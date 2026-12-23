@@ -312,6 +312,8 @@ extension WorkLogRow where DetailContent == EmptyView {
 /// leaves only the final response visible until expanded.
 struct TurnWorkFoldView<Content: View>: View {
   let label: String
+  /// As tall as a line of the reply, with nothing under it.
+  var isPlain = false
   @ViewBuilder let content: () -> Content
 
   @Environment(\.conversationWillResizeRow) private var willResizeRow
@@ -327,14 +329,17 @@ struct TurnWorkFoldView<Content: View>: View {
     )) {
       content()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 10)
+        .padding(.top, isPlain ? 12 : 10)
     } label: {
       Text(label)
         .font(.body)
         .monospacedDigit()
         .foregroundStyle(.secondary)
+        // The seconds run on; they don't fade over one another.
+        .id(isPlain ? label : nil)
+        .transition(.identity)
     }
-    .disclosureGroupStyle(FlatWorkDisclosureStyle(inlineChevron: true, showsHeaderDivider: true))
+    .disclosureGroupStyle(FlatWorkDisclosureStyle(inlineChevron: true, showsHeaderDivider: isPlain == false, isPlain: isPlain))
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
@@ -342,12 +347,14 @@ struct TurnWorkFoldView<Content: View>: View {
 private struct FlatWorkDisclosureStyle: DisclosureGroupStyle {
   let inlineChevron: Bool
   var showsHeaderDivider: Bool = false
+  var isPlain = false
 
   func makeBody(configuration: Configuration) -> some View {
     FlatWorkDisclosure(
       configuration: configuration,
       inlineChevron: inlineChevron,
-      showsHeaderDivider: showsHeaderDivider
+      showsHeaderDivider: showsHeaderDivider,
+      isPlain: isPlain
     )
   }
 }
@@ -356,6 +363,7 @@ private struct FlatWorkDisclosure: View {
   let configuration: DisclosureGroupStyleConfiguration
   let inlineChevron: Bool
   let showsHeaderDivider: Bool
+  let isPlain: Bool
 
   @Environment(\.displayScale) private var displayScale
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -370,7 +378,7 @@ private struct FlatWorkDisclosure: View {
       Button {
         setExpanded(configuration.isExpanded == false)
       } label: {
-        HStack(spacing: inlineChevron ? 5 : 6) {
+        HStack(spacing: inlineChevron && isPlain == false ? 5 : 6) {
           configuration.label
           if inlineChevron == false {
             Spacer(minLength: 0)
@@ -385,8 +393,8 @@ private struct FlatWorkDisclosure: View {
             Spacer(minLength: 0)
           }
         }
-        .frame(minHeight: 28)
-        .contentShape(Rectangle())
+        .frame(minHeight: isPlain ? 22 : 28)
+        .contentShape(Rectangle().inset(by: isPlain ? -11 : 0))
       }
       .buttonStyle(.plain)
       .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
@@ -501,7 +509,7 @@ private struct SmoothDisclosureReveal<Content: View>: View {
   }
 }
 
-private struct VerticalRevealLayout: Layout {
+struct VerticalRevealLayout: Layout {
   var progress: CGFloat
 
   var animatableData: CGFloat {

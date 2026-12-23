@@ -607,6 +607,7 @@ public struct AssistantMessage: View {
   @Environment(\.assistantMessageCiteHandlers) private var environmentCite
   @Environment(\.conversationTextSelection) private var environmentTextSelection
   @Environment(\.chatTheme) private var chatTheme
+  @Environment(\.turnWork) private var turnWork
 
   @State private var workStartTime: Date?
   @State private var measuredWorkDuration: TimeInterval?
@@ -721,7 +722,8 @@ public struct AssistantMessage: View {
       ForEach(Array(grouped.enumerated()), id: \.element.id) { index, part in
         let topSpacing = index == 0
           ? 0
-          : spacingBetween(previous: grouped[index - 1].kind, current: part.kind)
+          : turnWork.map { $0.topSpacing(at: index, in: grouped, between: spacingBetween) }
+            ?? spacingBetween(previous: grouped[index - 1].kind, current: part.kind)
 
         partView(
           part,
@@ -734,7 +736,7 @@ public struct AssistantMessage: View {
           workDuration: workDuration,
           onToolApprovalResponse: onToolApprovalResponse
         )
-        .padding(.top, topSpacing)
+        .modifier(PartSpacing(part, top: topSpacing, turn: turnWork))
       }
     }
   }
@@ -833,6 +835,12 @@ public struct AssistantMessage: View {
 
     case .sourceDocument(let title, let filename, let mediaType):
       return AnyView(SourceDocumentRow(title: title, filename: filename, mediaType: mediaType))
+
+    case .data(TurnWork.partType, let id, _):
+      guard let turnWork, let place = id.flatMap({ Int($0) }) else { return AnyView(EmptyView()) }
+      return place == 0
+        ? AnyView(TurnWorkView(turn: turnWork, words: { reasoningTextView($0) }))
+        : AnyView(LaterTurnWorkView(turn: turnWork, place: place))
 
     case .data(let type, let id, let value):
       if let view = dataRenderers[type]?(DataRenderContext(id: id, value: value)) {
@@ -1013,7 +1021,7 @@ public extension View {
 }
 
 @MainActor
-private enum AssistantMeasuredDurationCache {
+enum AssistantMeasuredDurationCache {
   private static var startTimes: [String: Date] = [:]
   private static var durations: [String: TimeInterval] = [:]
 

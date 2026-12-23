@@ -496,6 +496,15 @@ public enum ToolWorkPresentation {
     return "Worked for \(formatDuration(duration))"
   }
 
+  /// The header of work shown as lines: whole seconds, and "Stopped after …" for a turn someone stopped.
+  static func turnWorkLabel(duration: TimeInterval?, isStopped: Bool) -> String {
+    let word = isStopped ? "Stopped" : "Worked"
+    guard let duration, duration.isFinite, duration >= 0 else { return word }
+    let seconds = max(1, Int(duration.rounded()))
+    let time = seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(seconds % 60)s"
+    return "\(word) \(isStopped ? "after" : "for") \(time)"
+  }
+
   /// Extracts a turn work duration (in seconds) from `ChatMessage.metadata` if present.
   /// Supports numeric `workDuration` / `durationSeconds` (seconds) or `durationMs` (milliseconds).
   public static func extractWorkDuration(from metadata: JSONValue?) -> TimeInterval? {

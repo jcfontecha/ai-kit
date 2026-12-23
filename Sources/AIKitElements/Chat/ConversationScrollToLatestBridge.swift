@@ -37,7 +37,7 @@ extension View {
 // Called just before a person opens or closes a row by hand: a tool row, a work group, a turn's fold, a
 // reasoning trace. On macOS the conversation stops following the bottom first, so the row grows or shrinks
 // below the header that was clicked instead of pushing that header up under the pointer. Elsewhere it
-// does nothing.
+// does that only for a turn whose work shows as lines.
 struct ConversationWillResizeRowAction: Equatable, Sendable {
   var scroller: ConversationScroller?
 

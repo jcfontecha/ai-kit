@@ -1,0 +1,575 @@
+import SwiftUI
+import AIKit
+
+/// A turn's work in the words of the app, for `conversationWorkLines(_:)`.
+public struct ConversationWork: Equatable, Sendable {
+  /// One thing the turn did or is doing.
+  public struct Line: Equatable, Sendable {
+    /// What it says while it is the last one: "Making slide 4".
+    public var text: String
+    /// What it says once something follows it, when that differs: "Making 6 slides".
+    public var finished: String?
+    /// What became of it, at the end of its line in the opened list: "Didn't work".
+    public var note: String?
+    /// It says that the turn goes on and nothing else ("Thinking"). The line after it takes its place, and it is never
+    /// in the opened list.
+    public var isPassing: Bool
+
+    public init(_ text: String, finished: String? = nil, note: String? = nil, isPassing: Bool = false) {
+      self.text = text
+      self.finished = finished
+      self.note = note
+      self.isPassing = isPassing
+    }
+  }
+
+  /// In the order they began. The last one is what the turn does now.
+  public var lines: [Line]
+  /// Someone stopped the turn: its header says "Stopped after 19s".
+  public var isStopped: Bool
+  /// When the turn began and ended, where the app keeps that. A turn this conversation saw from its start is timed here.
+  public var started: Date?
+  public var ended: Date?
+
+  public init(lines: [Line], isStopped: Bool = false, started: Date? = nil, ended: Date? = nil) {
+    self.lines = lines
+    self.isStopped = isStopped
+    self.started = started
+    self.ended = ended
+  }
+}
+
+struct ConversationWorkReader: @unchecked Sendable {
+  var work: (_ reply: ChatMessage?) -> ConversationWork
+}
+
+private struct ConversationWorkKey: EnvironmentKey {
+  static let defaultValue: ConversationWorkReader? = nil
+}
+
+private struct TurnWorkKey: EnvironmentKey {
+  static let defaultValue: TurnWork? = nil
+}
+
+extension EnvironmentValues {
+  var conversationWork: ConversationWorkReader? {
+    get { self[ConversationWorkKey.self] }
+    set { self[ConversationWorkKey.self] = newValue }
+  }
+
+  /// The work of the message being drawn.
+  var turnWork: TurnWork? {
+    get { self[TurnWorkKey.self] }
+    set { self[TurnWorkKey.self] = newValue }
+  }
+}
+
+public extension View {
+  /// Shows a turn's work as plain lines in the app's own words, for a chat whose people don't want to follow the tools.
+  ///
+  /// The lines are there from the moment a message is sent, each under the last, with a circular loader after the one
+  /// going on. The last four show. At the reply's first words they fold into the `Worked for …` header, which opens to
+  /// all of them. When a turn goes back to work after some words, its lines come below those words; the next words fold
+  /// everything before them. What isn't work or words, such as a `data-*` part, always stays in sight.
+  ///
+  /// Tool calls and reasoning aren't drawn themselves; a call waiting for the person's approval still is. Without this
+  /// modifier a conversation draws them as `ChatTheme.Tool.defaultGrouping` says.
+  ///
+  /// ```swift
+  /// Conversation(messages: chat.messages, status: chat.status)
+  ///   .conversationWorkLines { reply in
+  ///     .init(lines: reply.map(lines) ?? [.init("Thinking", isPassing: true)])
+  ///   }
+  /// ```
+  ///
+  /// - Parameter work: The work in a stretch of a reply, or in nil while there is none. A reply that says something and
+  ///   goes on working has several stretches, each asked for by itself.
+  func conversationWorkLines(_ work: @escaping (_ reply: ChatMessage?) -> ConversationWork) -> some View {
+    environment(\.conversationWork, ConversationWorkReader(work: work))
+  }
+}
+
+/// How a message shows its turn's work: which of its parts are lines, and what its header opens to.
+struct TurnWork: Equatable {
+  enum Entry: Equatable {
+    case line(ConversationWork.Line)
+    /// What the turn said on the way.
+    case words(String)
+  }
+
+  static let partType = "data-aikit-work"
+  /// The row of a turn that has no reply yet.
+  static let rowID = "aikit.conversation.work"
+  static let shownLines = 4
+
+  /// The message that asked for it, which is there before the reply is.
+  var key: String
+  /// The lines of each stretch, by the place of its part in the message.
+  var stretches: [Int: [ConversationWork.Line]] = [:]
+  /// The stretch going on.
+  var going: Int?
+  /// The words that went into the header, by the place of their part.
+  var folded: Set<Int> = []
+  var showsHeader = false
+  var entries: [Entry] = []
+  /// Something shows below the first stretch or the header.
+  var hasMore = false
+  var isRunning = false
+  var isStopped = false
+  var started: Date?
+  var ended: Date?
+
+  static func part(_ place: Int) -> ChatMessagePart {
+    .data(.init(type: partType, id: String(place), data: .null))
+  }
+
+  func isFolded(_ part: AssistantGroupedPart) -> Bool {
+    folded.contains { part.id == "part-\($0)" }
+  }
+
+  /// The room above a part. The header and the stretches bring their own, and what has closed leaves none.
+  func topSpacing(
+    at index: Int, in parts: [AssistantGroupedPart],
+    between: (_ previous: AssistantGroupedPart.Kind, _ current: AssistantGroupedPart.Kind) -> CGFloat
+  ) -> CGFloat {
+    func isStretch(_ part: AssistantGroupedPart) -> Bool {
+      if case .data(Self.partType, _, _) = part.kind { true } else { false }
+    }
+    guard !isStretch(parts[index]),
+          let above = parts[..<index].last(where: { !isFolded($0) && (!isStretch($0) || $0.id == "part-0") }), !isStretch(above) else { return 0 }
+    return between(above.kind, parts[index].kind)
+  }
+
+  /// The messages with a part for each stretch of work instead of the work itself, and what those parts show.
+  ///
+  /// A part keeps its place in the message for as long as it lives, whatever comes or goes around it, so that it moves
+  /// rather than being drawn again.
+  /// - Parameter splitting: The `data-*` parts that work goes on below, as it does below words.
+  static func display(
+    _ messages: [ChatMessage], status: ChatStatus, splitting: Set<String> = [], work: (_ reply: ChatMessage?) -> ConversationWork
+  ) -> (messages: [ChatMessage], turns: [String: TurnWork]) {
+    var turns: [String: TurnWork] = [:]
+    let isBusy = status == .submitted || status == .streaming
+    var shown: [ChatMessage] = []
+    for (index, message) in messages.enumerated() {
+      guard message.role == .assistant else {
+        shown.append(message)
+        continue
+      }
+      let key = index > 0 ? messages[index - 1].id : message.id
+      let (parts, turn) = turn(of: message, key: key, isRunning: isBusy && index == messages.count - 1, splitting: splitting, work: work)
+      guard parts.contains(where: { if case .stepStart = $0 { false } else { true } }) else { continue }
+      var plain = message
+      plain.parts = parts
+      shown.append(plain)
+      turns[message.id] = turn
+    }
+    if isBusy, messages.last?.role != .assistant {
+      shown.append(ChatMessage(id: rowID, role: .assistant, parts: [part(0)]))
+      turns[rowID] = TurnWork(key: messages.last?.id ?? rowID, stretches: [0: work(nil).lines], going: 0, isRunning: true)
+    }
+    return (shown, turns)
+  }
+
+  private static func turn(
+    of message: ChatMessage, key: String, isRunning: Bool, splitting: Set<String>, work: (_ reply: ChatMessage?) -> ConversationWork
+  ) -> (parts: [ChatMessagePart], turn: TurnWork) {
+    // The first place is the header's, whether or not there is one.
+    var parts: [ChatMessagePart] = [.stepStart]
+    var stretches: [(place: Int, work: [ChatMessagePart])] = [(0, [])]
+    var words: [(place: Int, stretch: Int, text: String)] = []
+    var isSplit = false, isAnswering = false
+    func stretch() {
+      guard isSplit else { return }
+      isSplit = false
+      stretches.append((parts.count, []))
+      parts.append(.stepStart)
+    }
+    for part in message.parts {
+      switch part {
+      case .stepStart:
+        continue
+      case .text(let text):
+        isAnswering = text.text.allSatisfy(\.isWhitespace) == false
+        guard isAnswering else { continue }
+        words.append((parts.count, stretches.count - 1, text.text))
+        parts.append(part)
+        isSplit = true
+      case _ where isWork(part):
+        isAnswering = false
+        stretch()
+        stretches[stretches.count - 1].work.append(part)
+      case .data(let data) where splitting.contains(data.type):
+        isAnswering = false
+        parts.append(part)
+        isSplit = true
+      case .data:
+        parts.append(part)
+      default:
+        isAnswering = false
+        parts.append(part)
+      }
+    }
+    let isWorking = isRunning && !isAnswering
+    if isWorking { stretch() }
+
+    func said(in parts: [ChatMessagePart]) -> ConversationWork {
+      var stretch = message
+      stretch.parts = parts
+      return work(stretch)
+    }
+    let whole = said(in: message.parts)
+    var turn = TurnWork(key: key, isRunning: isRunning, isStopped: whole.isStopped && !isRunning, started: whole.started, ended: whole.ended)
+    // A finished stretch may have done nothing but think.
+    for (index, stretch) in stretches.enumerated() where !stretch.work.isEmpty || (isWorking && index == stretches.count - 1) {
+      turn.stretches[stretch.place] = said(in: stretch.work).lines
+    }
+    if isWorking { turn.going = stretches.last?.place }
+
+    let isKept = { (place: Int) in turn.stretches[place]?.contains { !$0.isPassing } == true }
+    // The last words, and all that came with them, are the reply. What was said before more work goes in with it.
+    let reply = words.last?.stretch
+    if stretches.contains(where: { isKept($0.place) && $0.place != turn.going }) {
+      for (index, stretch) in stretches.enumerated() where stretch.place != turn.going {
+        turn.entries += (turn.stretches[stretch.place] ?? []).filter { !$0.isPassing }.map(Entry.line)
+        for said in words where said.stretch == index && said.stretch != reply {
+          turn.entries.append(.words(said.text))
+          turn.folded.insert(said.place)
+        }
+      }
+    }
+    turn.showsHeader = turn.entries.isEmpty == false || turn.isStopped
+    turn.hasMore = parts.dropFirst().contains { if case .stepStart = $0 { false } else { true } }
+
+    if isRunning || turn.showsHeader { parts[0] = part(0) }
+    for stretch in stretches.dropFirst() where isRunning { parts[stretch.place] = part(stretch.place) }
+    // Folded words close while the turn runs; after it there is nothing left of them to draw.
+    if !isRunning { for place in turn.folded { parts[place] = .stepStart } }
+    return (parts, turn)
+  }
+
+  private static func isWork(_ part: ChatMessagePart) -> Bool {
+    switch part {
+    case .tool(let tool): ToolWorkPresentation.isAwaitingApproval(tool.state) == false
+    case .reasoning: true
+    default: false
+    }
+  }
+
+  /// How long it took, or has so far.
+  /// - Parameter measured: What was measured of it here, which it goes on saying.
+  @MainActor func duration(at now: Date, measured: TimeInterval? = nil) -> TimeInterval? {
+    if isRunning { return AssistantMeasuredDurationCache.startTime(for: key).map(now.timeIntervalSince) }
+    if let measured = measured ?? AssistantMeasuredDurationCache.duration(for: key) { return measured }
+    guard let started, let ended else { return nil }
+    return ended.timeIntervalSince(started)
+  }
+}
+
+enum TurnWorkMotion {
+  static let move = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.42)
+  static let fade = Animation.easeOut(duration: 0.26)
+  static let gap: CGFloat = 14
+}
+
+/// Room of a height, or around what is in it, that what comes after it moves along with as it changes.
+struct TurnWorkRoom: Layout {
+  /// The height of what is in it unless given.
+  var height: CGFloat?
+  var top: CGFloat = 0
+  var bottom: CGFloat = 0
+  /// How much of all that is open.
+  var share: CGFloat = 1
+
+  var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
+    get { .init(.init(height ?? 0, share), .init(top, bottom)) }
+    set {
+      if height != nil { height = newValue.first.first }
+      share = newValue.first.second
+      (top, bottom) = (newValue.second.first, newValue.second.second)
+    }
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let content = subviews.first else { return .zero }
+    let ideal = content.sizeThatFits(.init(width: proposal.width, height: nil))
+    return CGSize(width: proposal.width ?? ideal.width, height: (top + (height ?? ideal.height) + bottom) * share)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    subviews.first?.place(
+      at: CGPoint(x: bounds.minX, y: bounds.minY + top), anchor: .topLeading,
+      proposal: .init(width: bounds.width, height: height))
+  }
+}
+
+/// The room of a part of a reply and above it. In a reply that shows its work as lines, words open their room as the lines
+/// before them close, and close it when more work and more words come after them.
+struct PartSpacing: ViewModifier {
+  let top: CGFloat
+  let turn: TurnWork?
+  let isWords: Bool
+  let isFolded: Bool
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var hasCome: Bool
+
+  init(_ part: AssistantGroupedPart, top: CGFloat, turn: TurnWork?) {
+    self.top = top
+    self.turn = turn
+    isWords = if case .text = part.kind { true } else { false }
+    isFolded = turn?.isFolded(part) == true
+    _hasCome = State(initialValue: turn?.isRunning != true)
+  }
+
+  func body(content: Content) -> some View {
+    if turn == nil {
+      content.padding(.top, top)
+    } else {
+      let isOpen = !isWords || (hasCome && !isFolded)
+      TurnWorkRoom(top: top, share: isOpen ? 1 : 0) {
+        content.opacity(isFolded ? 0 : 1).animation(.easeOut(duration: 0.16), value: isFolded)
+      }
+      .animation(reduceMotion ? nil : TurnWorkMotion.move, value: isOpen)
+      .accessibilityHidden(isFolded)
+      .allowsHitTesting(isFolded == false)
+      .onAppear { hasCome = true }
+    }
+  }
+}
+
+/// The first stretch of a turn's work, and the header it folds into.
+struct TurnWorkView: View {
+  let turn: TurnWork
+  let words: (String) -> AnyView
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var measured: TimeInterval?
+
+  private var isShown: Bool { turn.going == 0 || turn.showsHeader }
+
+  var body: some View {
+    TurnWorkRoom(bottom: isShown && turn.hasMore ? TurnWorkMotion.gap : 0) { work }
+      .animation(reduceMotion ? nil : TurnWorkMotion.move, value: isShown)
+      .animation(reduceMotion ? nil : TurnWorkMotion.move, value: turn.showsHeader)
+      .onAppear {
+        if turn.isRunning { AssistantMeasuredDurationCache.storeStartTime(turn.started ?? Date(), for: turn.key) }
+      }
+      .onChange(of: turn.isRunning) { _, isRunning in
+        guard isRunning == false, let start = AssistantMeasuredDurationCache.startTime(for: turn.key) else { return }
+        let elapsed = Date().timeIntervalSince(start)
+        measured = elapsed
+        AssistantMeasuredDurationCache.storeDuration(elapsed, for: turn.key)
+      }
+  }
+
+  private var work: some View {
+    ZStack(alignment: .topLeading) {
+      WorkLines(lines: turn.stretches[0] ?? [], isGoing: turn.going == 0, givesWayToHeader: turn.showsHeader)
+      VerticalRevealLayout(progress: turn.showsHeader ? 1 : 0) {
+        header.opacity(turn.showsHeader ? 1 : 0)
+          .animation(.easeOut(duration: reduceMotion ? 0.2 : 0.28).delay(reduceMotion ? 0 : 0.1), value: turn.showsHeader)
+      }
+      .allowsHitTesting(turn.showsHeader)
+      .accessibilityHidden(turn.showsHeader == false)
+    }
+  }
+
+  private var header: some View {
+    // The seconds run on until the reply is finished.
+    TimelineView(.animation(minimumInterval: 0.25, paused: turn.isRunning == false)) { timeline in
+      let label = ToolWorkPresentation.turnWorkLabel(duration: turn.duration(at: timeline.date, measured: measured), isStopped: turn.isStopped)
+      if turn.entries.isEmpty {
+        Text(label).font(.body).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+      } else {
+        TurnWorkFoldView(label: label, isPlain: true) { WorkList(entries: turn.entries, words: words) }
+      }
+    }
+  }
+}
+
+/// A later stretch of a turn's work, below what the turn had said by then.
+struct LaterTurnWorkView: View {
+  let turn: TurnWork
+  let place: Int
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    let isGoing = turn.going == place
+    TurnWorkRoom(top: isGoing ? TurnWorkMotion.gap : 0) { WorkLines(lines: turn.stretches[place] ?? [], isGoing: isGoing) }
+      .animation(reduceMotion ? nil : TurnWorkMotion.move, value: isGoing)
+  }
+}
+
+/// What a stretch does, each line under the last. From the fifth on they move up a place, and the top one is faint.
+private struct WorkLines: View {
+  let lines: [ConversationWork.Line]
+  let isGoing: Bool
+  /// The header stands where they were, so they keep the room of one line for it.
+  var givesWayToHeader = false
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
+  @State private var isDrawn: Bool
+  @State private var hasAppeared = false
+
+  init(lines: [ConversationWork.Line], isGoing: Bool, givesWayToHeader: Bool = false) {
+    self.lines = lines
+    self.isGoing = isGoing
+    self.givesWayToHeader = givesWayToHeader
+    _isDrawn = State(initialValue: isGoing)
+  }
+
+  private var pitch: CGFloat { lineHeight + 8 }
+  private var first: Int { max(0, lines.count - TurnWork.shownLines) }
+  private var height: CGFloat {
+    guard isGoing else { return givesWayToHeader ? lineHeight : 0 }
+    return lines.isEmpty ? 0 : CGFloat(min(lines.count, TurnWork.shownLines)) * pitch - 8
+  }
+
+  var body: some View {
+    TurnWorkRoom(height: height) {
+      ZStack(alignment: .topLeading) {
+        if isDrawn {
+          // The one that has just left the top still fades.
+          ForEach(Array(lines.enumerated().suffix(TurnWork.shownLines + 1)), id: \.offset) { index, line in
+            WorkLine(line: line, isCurrent: isGoing && index == lines.count - 1)
+              .frame(height: lineHeight)
+              .modifier(Entrance(isAnimated: hasAppeared, from: reduceMotion ? 0 : first > 0 ? pitch : 10))
+              // Words that come while the line moves move with it.
+              .geometryGroup()
+              .opacity(opacity(of: index))
+              .animation(isGoing || reduceMotion ? TurnWorkMotion.fade : .easeOut(duration: 0.16), value: opacity(of: index))
+              .offset(y: place(of: index))
+              .animation(reduceMotion ? nil : TurnWorkMotion.move, value: place(of: index))
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .clipShape(Rectangle().inset(by: -2))
+    }
+    .animation(reduceMotion ? nil : TurnWorkMotion.move, value: height)
+    .onAppear { hasAppeared = true }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(lines.last?.text ?? "")
+    .accessibilityAddTraits(.updatesFrequently)
+    .accessibilityHidden(isGoing == false)
+    .allowsHitTesting(false)
+    .onChange(of: isGoing) { _, isGoing in if isGoing { isDrawn = true } }
+    .task(id: isGoing) {
+      guard isGoing == false, isDrawn else { return }
+      try? await Task.sleep(for: .milliseconds(500))
+      if Task.isCancelled == false { isDrawn = false }
+    }
+  }
+
+  private func opacity(of index: Int) -> Double {
+    guard isGoing, index >= first else { return 0 }
+    return index == first && first > 0 ? 0.42 : 1
+  }
+
+  /// Folding, they gather where the header comes.
+  private func place(of index: Int) -> CGFloat {
+    if isGoing { return CGFloat(index - first) * pitch }
+    return reduceMotion ? CGFloat(index - first) * pitch : CGFloat(max(0, index - first)) * 9
+  }
+}
+
+/// How a new line comes in, below the ones that were there before it.
+private struct Entrance: ViewModifier {
+  let from: CGFloat
+  @State private var isIn: Bool
+
+  init(isAnimated: Bool, from: CGFloat) {
+    self.from = from
+    _isIn = State(initialValue: isAnimated == false)
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .opacity(isIn ? 1 : 0)
+      .animation(TurnWorkMotion.fade, value: isIn)
+      .offset(y: isIn ? 0 : from)
+      .animation(TurnWorkMotion.move, value: isIn)
+      .onAppear { isIn = true }
+  }
+}
+
+private struct WorkLine: View {
+  let line: ConversationWork.Line
+  let isCurrent: Bool
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var text: String { isCurrent ? line.text : line.finished ?? line.text }
+  /// Counting changes the number in place; anything else changes the line.
+  private var words: String { text.filter { !$0.isNumber } }
+
+  var body: some View {
+    HStack(spacing: 9) {
+      ZStack(alignment: .leading) {
+        Text(text)
+          .monospacedDigit()
+          .lineLimit(1)
+          .contentTransition(reduceMotion ? .opacity : .numericText())
+          .id(words)
+          .transition(.opacity)
+      }
+      if isCurrent { CircularLoader(size: 13).transition(.opacity) }
+    }
+    .font(.body)
+    .foregroundStyle(isCurrent ? .primary : .secondary)
+    .animation(TurnWorkMotion.fade, value: text)
+    .animation(TurnWorkMotion.fade, value: isCurrent)
+  }
+}
+
+/// What the header opens to: all of the lines, and what was said between them.
+private struct WorkList: View {
+  let entries: [TurnWork.Entry]
+  let words: (String) -> AnyView
+
+  @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+        switch entry {
+        case .line(let line):
+          HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(line.finished ?? line.text).frame(maxWidth: .infinity, alignment: .leading)
+            if let note = line.note { Text(note) }
+          }
+          .font(.body)
+          .foregroundStyle(.secondary)
+          .frame(minHeight: lineHeight)
+          .accessibilityElement(children: .combine)
+        case .words(let text):
+          words(text)
+        }
+      }
+    }
+  }
+}
+
+/// A turning arc, for something that takes a moment.
+struct CircularLoader: View {
+  var size: CGFloat = 16
+
+  var body: some View {
+    TimelineView(.animation) { timeline in
+      let turn = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.8) / 0.8
+      ZStack {
+        Circle().strokeBorder(.primary.opacity(0.13), lineWidth: 1.8)
+        Circle()
+          .inset(by: 0.9)
+          .trim(from: 0, to: 0.25)
+          .stroke(.primary, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+          .rotationEffect(.degrees(turn * 360))
+      }
+    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
+  }
+}
