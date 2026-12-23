@@ -10,9 +10,12 @@ struct SentPictures: View {
   @Environment(\.conversationPictures) private var pictures
   @State private var opened: URL?
   @State private var files: [URL] = []
+  /// The picture alone whose shape was looked for, found or not.
+  @State private var read: DataContent?
 
   var body: some View {
-    let layout = SentPicturesLayout(count: attachments.count, aspect: attachments.first.flatMap(AttachmentThumbnail.aspect))
+    let alone = attachments.count == 1 ? attachments.first : nil, aspect = alone.flatMap(AttachmentThumbnail.aspect)
+    let layout = SentPicturesLayout(count: attachments.count, aspect: aspect)
     ZStack(alignment: .topLeading) {
       ForEach(Array(zip(attachments, layout.places).enumerated()), id: \.offset) { index, item in
         let (attachment, place) = item
@@ -33,6 +36,13 @@ struct SentPictures: View {
     .accessibilityAddTraits([.isImage, .isButton])
     .accessibilityAction { open(0) }
     .quickLookPreview($opened, in: files)
+    // One seen for the first time shows once its shape is known, so it is never seen changing it.
+    .opacity(alone == nil || aspect != nil || read == alone?.data ? 1 : 0)
+    .task(id: alone?.data) {
+      guard let alone, AttachmentThumbnail.aspect(of: alone) == nil else { return }
+      await AttachmentThumbnail.readAspect(of: alone)
+      read = alone.data
+    }
   }
 
   private func facts(_ attachment: ChatFilePart) -> ConversationPicture {

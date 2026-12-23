@@ -1,4 +1,6 @@
 import AIKit
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 
 @testable import AIKitElements
@@ -34,6 +36,29 @@ final class SentPicturesTests: XCTestCase {
     XCTAssertEqual(corners.map(\.bottomLeading), [20, 5, 5])
     XCTAssertEqual(corners.map(\.topTrailing), [5, 20, 5])
     XCTAssertEqual(corners.map(\.bottomTrailing), [5, 5, 20])
+  }
+
+  func testAShapeIsKnownOnceItWasRead() async throws {
+    let file = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).jpg")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let context = try XCTUnwrap(CGContext(
+      data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let written = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+    // Taken with the phone upright: stored on its side.
+    CGImageDestinationAddImage(written, try XCTUnwrap(context.makeImage()), [kCGImagePropertyOrientation: 6] as CFDictionary)
+    XCTAssertTrue(CGImageDestinationFinalize(written))
+
+    let bytes = try Data(contentsOf: file)
+    for data in [DataContent.url(file), .base64(bytes.base64EncodedString()), .data(bytes)] {
+      let picture = ChatFilePart(data: data, filename: file.lastPathComponent, mediaType: "image/jpeg")
+      XCTAssertNil(AttachmentThumbnail.aspect(of: picture))
+      await AttachmentThumbnail.readAspect(of: picture)
+      XCTAssertEqual(AttachmentThumbnail.aspect(of: picture), 0.75)
+    }
+    let link = ChatFilePart(data: .url(try XCTUnwrap(URL(string: "https://example.com/a.jpg"))), mediaType: "image/jpeg")
+    await AttachmentThumbnail.readAspect(of: link)
+    XCTAssertNil(AttachmentThumbnail.aspect(of: link))
   }
 
   func testTheRowStaysTheDefault() {

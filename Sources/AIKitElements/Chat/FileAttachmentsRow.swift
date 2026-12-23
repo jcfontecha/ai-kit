@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 import AIKit
 
 #if canImport(AppKit)
@@ -136,8 +137,23 @@ enum AttachmentThumbnail {
     return created
   }
 
-  /// Width over height as the picture is shown, from the start of its file. Nil for one that is only a web address.
+  private static let aspects = Mutex<[String: CGFloat]>([:])
+
+  /// Width over height as the picture is shown, if it was read before (`readAspect(of:)`).
   static func aspect(of attachment: ChatFilePart) -> CGFloat? {
+    aspects.withLock { $0[attachmentKeyFragment(attachment: attachment)] }
+  }
+
+  /// Reads a picture's width over height from the start of its file, off the main thread, and keeps it for `aspect(of:)`.
+  /// One that is only a web address has none.
+  static func readAspect(of attachment: ChatFilePart) async {
+    await Task.detached(priority: .userInitiated) {
+      guard let aspect = storedAspect(of: attachment) else { return }
+      aspects.withLock { $0[attachmentKeyFragment(attachment: attachment)] = aspect }
+    }.value
+  }
+
+  private static func storedAspect(of attachment: ChatFilePart) -> CGFloat? {
     let source: CGImageSource? = if case .url(let url) = attachment.data {
       url.isFileURL ? CGImageSourceCreateWithURL(url as CFURL, nil) : nil
     } else {
@@ -270,7 +286,7 @@ private func dataSignature(_ data: DataContent) -> String {
   case .data(let bytes):
     return "d:\(bytes.count):\(dataEdgeSignature(bytes))"
   case .base64(let base64):
-    return "b64:\(base64.count):\(stringEdgeSignature(base64))"
+    return "b64:\(base64.utf8.count):\(stringEdgeSignature(base64))"
   case .url(let url):
     return "u:\(url.absoluteString)"
   }
