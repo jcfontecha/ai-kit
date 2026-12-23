@@ -97,7 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ChatTheme.PictureTheme.arrangement`: `.group` stands a sent message's pictures in one block against its edge, as
   squares cropped to the middle, with how many are left over the sixth. A tap opens them full screen. The default,
   `.row`, is the row as it was. `conversationPictures(_:)` says which stand for a
-  clip, with its length, and which are cropped from their top.
+  clip, with its length, and which are cropped from their top. It can also hand over a small copy of a picture, which
+  shows from the first moment, until the attachment has been read.
 - `conversationAnchorsNewUserMessagesToTop(_:peek:)`: how much of the conversation stays in view above a message just
   sent. 64 points, as it was, unless given.
 - `conversationScrollsToSentMessages(_:)`: takes a reader who is further up to the end when they send a message. Off

@@ -14,7 +14,8 @@ struct SentPictures: View {
   @State private var read: DataContent?
 
   var body: some View {
-    let alone = attachments.count == 1 ? attachments.first : nil, aspect = alone.flatMap(AttachmentThumbnail.aspect)
+    let alone = attachments.count == 1 ? attachments.first : nil
+    let aspect = alone.flatMap { AttachmentThumbnail.aspect(of: $0) ?? facts($0).aspect }
     let layout = SentPicturesLayout(count: attachments.count, aspect: aspect)
     ZStack(alignment: .topLeading) {
       ForEach(Array(zip(attachments, layout.places).enumerated()), id: \.offset) { index, item in
@@ -128,7 +129,7 @@ private struct SentPicture: View {
   var body: some View {
     theme.message.bubbleColor(in: scheme)
       .overlay(alignment: facts.isFromTop ? .top : .center) {
-        if let picture {
+        if let picture = picture ?? facts.copy {
           Image(decorative: picture, scale: displayScale).resizable().scaledToFill().transition(.opacity)
         } else if isMissing {
           Image(systemName: isPicture ? "photo" : "paperclip").font(.system(size: 20, weight: .medium)).foregroundStyle(.secondary)
@@ -156,7 +157,8 @@ private struct SentPicture: View {
         let side = Int((max(size.width, size.height) * 16 / 9 * displayScale).rounded(.up))
         let read = isPicture ? await AttachmentThumbnail.load(attachment, maxPixelSize: side, loadsLinks: loadsLinks) : nil
         guard !Task.isCancelled else { return }
-        withAnimation(.easeOut(duration: 0.2)) { (picture, isMissing) = (read, read == nil) }
+        // In a copy's place it is only sharper.
+        withAnimation(facts.copy == nil ? .easeOut(duration: 0.2) : nil) { (picture, isMissing) = (read, read == nil) }
       }
   }
 
@@ -169,11 +171,18 @@ public struct ConversationPicture: Equatable, Sendable {
   public var clipLength: Double?
   /// Whether what doesn't fit is cut from its bottom, as for one with a title at its top, rather than evenly.
   public var isFromTop: Bool
+  /// The picture itself, small and upright, when the app has it at hand. It shows from the first moment, until the
+  /// attachment has been read, and for good when that can't be.
+  public var copy: CGImage?
 
-  public init(clipLength: Double? = nil, isFromTop: Bool = false) {
+  public init(clipLength: Double? = nil, isFromTop: Bool = false, copy: CGImage? = nil) {
     self.clipLength = clipLength
     self.isFromTop = isFromTop
+    self.copy = copy
   }
+
+  /// The copy's width over its height.
+  var aspect: CGFloat? { copy.flatMap { $0.height > 0 ? CGFloat($0.width) / CGFloat($0.height) : nil } }
 }
 
 private struct ConversationPicturesKey: EnvironmentKey {
