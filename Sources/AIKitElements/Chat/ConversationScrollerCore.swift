@@ -62,11 +62,12 @@ enum ConversationScrollCommand: Equatable {
 }
 
 // One transcript row as the core sees it: a stable id, whether it anchors
-// (a user turn, when anchoring is enabled), and whether it is a user turn.
+// (a user turn, when anchoring is enabled), and whether it takes a reader who
+// is further up to the end (a user turn, when the app asks for that).
 struct ConversationScrollRow: Equatable {
   var id: String
   var isAnchor: Bool
-  var isSent = false
+  var takesToEnd = false
 }
 
 struct ConversationScrollerCore {
@@ -233,10 +234,6 @@ struct ConversationScrollerCore {
         }
         return beginAnchor(to: anchor.id, rowGap: rowGap, bottomContentPadding: bottomContentPadding)
       }
-      // A turn that doesn't anchor takes a reader who was further up to the end.
-      if mode != .followingBottom, appended.contains(where: \.isSent) {
-        return scrollToEndRequested()
-      }
     }
 
     // Updated (same count, e.g. an edited/replaced user message with a new id).
@@ -244,6 +241,15 @@ struct ConversationScrollerCore {
       if let anchor = rows.first(where: { $0.isAnchor && handledAnchorIDs.contains($0.id) == false }) {
         handledAnchorIDs.insert(anchor.id)
         return beginAnchor(to: anchor.id, rowGap: rowGap, bottomContentPadding: bottomContentPadding)
+      }
+    }
+
+    // A turn that takes the reader to the end. Found by its place after the rows
+    // known so far, as a full page drops its first row for it and stays as long.
+    if mode != .followingBottom, rows.contains(where: \.takesToEnd) {
+      let known = Set(previousIDs)
+      if let last = rows.lastIndex(where: { known.contains($0.id) }), rows[(last + 1)...].contains(where: \.takesToEnd) {
+        return scrollToEndRequested()
       }
     }
 

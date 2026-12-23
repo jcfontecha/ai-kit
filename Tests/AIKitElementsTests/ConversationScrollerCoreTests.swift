@@ -230,19 +230,45 @@ private func anchoredCore() -> ConversationScrollerCore {
   #expect(core.spacerHeight == 548)
 }
 
-@Test func sent_withoutAnchoringGoesToTheEnd() {
+private func sent(_ id: String) -> ConversationScrollRow {
+  ConversationScrollRow(id: id, isAnchor: false, takesToEnd: true)
+}
+
+@Test func sent_takesAReaderFurtherUpToTheEnd() {
   var core = coreAtEnd()
-  _ = core.handleContentChange(rows: [row("u1"), row("a1")], rowGap: 12, bottomContentPadding: 0)
-  let sent = [row("u1"), row("a1"), ConversationScrollRow(id: "u2", isAnchor: false, isSent: true)]
+  _ = core.handleContentChange(rows: [row("a1")], rowGap: 12, bottomContentPadding: 0)
+  let first = [row("a1"), sent("u1")]
   // At the end already, the size-change anchor follows natively.
-  #expect(core.handleContentChange(rows: sent, rowGap: 12, bottomContentPadding: 0) == nil)
+  #expect(core.handleContentChange(rows: first, rowGap: 12, bottomContentPadding: 0) == nil)
   #expect(core.mode == .followingBottom)
   // A reply that arrives leaves a reader further up where they are; their own message doesn't.
   core.mode = .freeScrolling
-  let answered = sent + [row("a2")]
+  let answered = first + [row("a2")]
   #expect(core.handleContentChange(rows: answered, rowGap: 12, bottomContentPadding: 0) == nil)
-  let again = answered + [ConversationScrollRow(id: "u3", isAnchor: false, isSent: true)]
-  #expect(core.handleContentChange(rows: again, rowGap: 12, bottomContentPadding: 0) == .toEnd(animated: true))
+  #expect(core.handleContentChange(rows: answered + [sent("u2")], rowGap: 12, bottomContentPadding: 0) == .toEnd(animated: true))
+}
+
+@Test func sent_leavesTheReaderWhereTheAppDoesNotAsk() {
+  var core = coreAtEnd()
+  _ = core.handleContentChange(rows: [row("u1"), row("a1")], rowGap: 12, bottomContentPadding: 0)
+  core.mode = .freeScrolling
+  #expect(core.handleContentChange(rows: [row("u1"), row("a1"), row("u2")], rowGap: 12, bottomContentPadding: 0) == nil)
+  #expect(core.mode == .freeScrolling)
+}
+
+@Test func sent_isFoundInAPageThatStaysAsLong() {
+  var core = coreAtEnd()
+  let all = (0..<80).map { $0.isMultiple(of: 2) ? sent("m\($0)") : row("m\($0)") }
+  _ = core.handleContentChange(rows: Array(all[0..<60]), rowGap: 12, bottomContentPadding: 0)
+  core.mode = .freeScrolling
+  // The new row pushes the first one out: 60 before, 60 after.
+  #expect(core.handleContentChange(rows: Array(all[1..<61]), rowGap: 12, bottomContentPadding: 0) == .toEnd(animated: true))
+  // A reply that does the same doesn't move the reader.
+  core.mode = .freeScrolling
+  #expect(core.handleContentChange(rows: Array(all[2..<62]), rowGap: 12, bottomContentPadding: 0) == nil)
+  // Nor does a transcript that is read again under other ids.
+  #expect(core.handleContentChange(rows: (0..<60).map { sent("n\($0)") }, rowGap: 12, bottomContentPadding: 0) == nil)
+  #expect(core.mode == .freeScrolling)
 }
 
 @Test func anchor_estimateAccountsForBottomContentPaddingAndTopInset() {

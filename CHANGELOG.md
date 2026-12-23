@@ -100,6 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clip, with its length, and which are cropped from their top.
 - `conversationAnchorsNewUserMessagesToTop(_:peek:)`: how much of the conversation stays in view above a message just
   sent. 64 points, as it was, unless given.
+- `conversationScrollsToSentMessages(_:)`: takes a reader who is further up to the end when they send a message. Off
+  by default.
 - `conversationSoftensTopEdge(_:)`: gives an iPhone or iPad conversation the system's soft scroll edge at its top.
 - `conversationWorkLine(_:)`: shows a turn's work as one plain line with a circular loader, its words changing
   in place, and nothing left of it once the reply is written. Tool calls and reasoning aren't drawn; a call
@@ -109,8 +111,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `Conversation`: where sent messages aren't scrolled to the top
-  (`conversationAnchorsNewUserMessagesToTop(false)`), sending one takes a reader who was further up to the end.
 - `ApprovalBanner` is one flat card in the transcript's own colors. It no longer has yellow-tinted glass and a
   warning triangle, which macOS turned gray in a window behind another. `title` is optional, and a tool waiting
   for approval shows only what will run.

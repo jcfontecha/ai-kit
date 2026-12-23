@@ -25,6 +25,7 @@ public struct Conversation<MessageView: View>: View {
   @Environment(\.conversationBottomOverlayHeight) private var bottomOverlayHeight
   @Environment(\.conversationShowsScrollButton) private var showsScrollButton
   @Environment(\.conversationAnchorsNewUserMessagesToTop) private var anchorsNewUserMessagesToTop
+  @Environment(\.conversationScrollsToSentMessages) private var scrollsToSentMessages
   @Environment(\.conversationPreviousItemPeek) private var previousItemPeek
   @Environment(\.conversationDebugOverlayEnabled) private var debugOverlayEnabled
   @Environment(\.conversationTopOverlayHeight) private var topOverlayHeight
@@ -65,7 +66,8 @@ public struct Conversation<MessageView: View>: View {
     let displayMessages = displayMessages
     let visibleMessages = Array(displayMessages.suffix(min(scroller.visibleCount, displayMessages.count)))
     let rows = visibleMessages.map { message in
-      ConversationScrollRow(id: message.id, isAnchor: anchorsNewUserMessagesToTop && message.role == .user, isSent: message.role == .user)
+      let isSent = message.role == .user
+      return ConversationScrollRow(id: message.id, isAnchor: anchorsNewUserMessagesToTop && isSent, takesToEnd: scrollsToSentMessages && isSent)
     }
 
     #if os(iOS)
