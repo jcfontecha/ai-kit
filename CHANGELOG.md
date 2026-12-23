@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recording is then there again in its next composer. `promptInputDictation(_:onEvent:)` tells an app's log each step,
   never the words.
 - One dictation records at a time, and the app's own sound settings come back after it.
+- `promptInputOpens(_:)`: a composer that stays one row and stands for a larger one somewhere else, such as in a sheet. A tap
+  on its draft opens that one; its microphone and send work in place. `promptInputDictationPrompt()` says "Release to
+  send" above a surface the app draws around a bare `PromptInputField`.
 - `TranscriptionModel.prepare()` fetches a language ahead of time. The composer asks for it once the microphone is allowed.
 
 - `PromptInputPhotosButton(confirms: true)`: the photo panel has an Attach button that says how many photos are

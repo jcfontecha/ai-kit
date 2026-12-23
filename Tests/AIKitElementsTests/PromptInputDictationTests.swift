@@ -266,8 +266,11 @@ final class PromptInputDictationKeepingTests: XCTestCase {
     // Another of the same draft comes and goes meanwhile.
     let second = composer(of: dictation, model, named: "second: ")
     dictation.appeared(second)
+    // Only the one the words go to says what letting go does.
+    XCTAssertTrue(dictation.isInFront(second.id) && !dictation.isInFront(first.id))
     dictation.finish(.send)
     dictation.disappeared(second.id)
+    XCTAssertTrue(dictation.isInFront(first.id))
     // The first is asked something else by now, and is told what the words were for.
     dictation.appeared(.init(id: first.id, model: model) { [weak dictation] text, destination, outcome in
       self.delivered.append("asked anew: " + text)
