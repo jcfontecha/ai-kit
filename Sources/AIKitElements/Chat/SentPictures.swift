@@ -7,7 +7,7 @@ struct SentPictures: View {
   let attachments: [ChatFilePart]
   let loadsLinks: Bool
 
-  @Environment(\.conversationPicture) private var facts
+  @Environment(\.conversationPictures) private var pictures
   @State private var opened: URL?
   @State private var files: [URL] = []
 
@@ -33,6 +33,11 @@ struct SentPictures: View {
     .accessibilityAddTraits([.isImage, .isButton])
     .accessibilityAction { open(0) }
     .quickLookPreview($opened, in: files)
+  }
+
+  private func facts(_ attachment: ChatFilePart) -> ConversationPicture {
+    guard case .url(let url) = attachment.data else { return .init() }
+    return pictures[url] ?? .init()
   }
 
   /// "3 photos", "2 photos and 1 clip".
@@ -149,7 +154,7 @@ private struct SentPicture: View {
 }
 
 /// What the app knows of a sent picture, for the `.group` arrangement (`conversationPictures(_:)`).
-public struct ConversationPicture: Sendable {
+public struct ConversationPicture: Equatable, Sendable {
   /// How long the clip is, in seconds, that the picture stands for. It is shown over it.
   public var clipLength: Double?
   /// Whether what doesn't fit is cut from its bottom, as for one with a title at its top, rather than evenly.
@@ -161,20 +166,20 @@ public struct ConversationPicture: Sendable {
   }
 }
 
-private struct ConversationPictureKey: EnvironmentKey {
-  static let defaultValue: @Sendable (ChatFilePart) -> ConversationPicture = { _ in .init() }
+private struct ConversationPicturesKey: EnvironmentKey {
+  static let defaultValue: [URL: ConversationPicture] = [:]
 }
 
 extension EnvironmentValues {
-  var conversationPicture: @Sendable (ChatFilePart) -> ConversationPicture {
-    get { self[ConversationPictureKey.self] }
-    set { self[ConversationPictureKey.self] = newValue }
+  var conversationPictures: [URL: ConversationPicture] {
+    get { self[ConversationPicturesKey.self] }
+    set { self[ConversationPicturesKey.self] = newValue }
   }
 }
 
 public extension View {
-  /// Says what each picture of a sent message is, in the `.group` arrangement.
-  func conversationPictures(_ facts: @escaping @Sendable (ChatFilePart) -> ConversationPicture) -> some View {
-    environment(\.conversationPicture, facts)
+  /// Says what the pictures of sent messages are, by their addresses, in the `.group` arrangement.
+  func conversationPictures(_ pictures: [URL: ConversationPicture]) -> some View {
+    environment(\.conversationPictures, pictures)
   }
 }
