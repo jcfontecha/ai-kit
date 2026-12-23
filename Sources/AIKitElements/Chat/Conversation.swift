@@ -114,6 +114,7 @@ public struct Conversation<MessageView: View>: View {
       key: ConversationIsAtLatestForScrollButtonPreferenceKey.self,
       value: scroller.isAtEnd
     )
+    .modifier(turnTiming)
     #else
     ScrollViewReader { proxy in
       ScrollView {
@@ -216,6 +217,7 @@ public struct Conversation<MessageView: View>: View {
       key: ConversationIsAtLatestForScrollButtonPreferenceKey.self,
       value: scroller.isAtEnd
     )
+    .modifier(turnTiming)
     #endif
   }
 
@@ -267,9 +269,15 @@ public struct Conversation<MessageView: View>: View {
       shown, status: status, splitting: theme.tool.defaultGrouping?.alwaysVisibleDataTypes ?? [], work: work.work)
   }
 
+  private var turnTiming: TurnTiming {
+    TurnTiming(
+      key: work == nil ? nil : TurnWork.key(of: messages.filter { $0.role != .system }),
+      isRunning: status == .submitted || status == .streaming)
+  }
+
   private func row(_ message: ChatMessage, turn: TurnWork?) -> some View {
     Group {
-      if message.id == TurnWork.rowID {
+      if turn != nil, message.id == TurnWork.rowID {
         AssistantMessage(parts: message.parts)
       } else {
         messageView(message)

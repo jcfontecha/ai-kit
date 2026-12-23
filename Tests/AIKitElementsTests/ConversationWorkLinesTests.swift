@@ -136,6 +136,12 @@ final class ConversationWorkLinesTests: XCTestCase {
     let early = shown([asked, reply([thinking])], .ready, isStopped: true)
     XCTAssertEqual(early.turns["a"]?.showsHeader, true)
     XCTAssertEqual(early.turns["a"]?.entries, [])
+    // Nor does it need a reply for that. Without a stop there is nothing to say.
+    let silent = shown([asked], .ready, isStopped: true)
+    XCTAssertEqual(silent.messages.map(\.id), ["u", TurnWork.rowID])
+    XCTAssertEqual(silent.turns[TurnWork.rowID]?.showsHeader, true)
+    XCTAssertEqual(silent.turns[TurnWork.rowID]?.isStopped, true)
+    XCTAssertEqual(shown([asked], .ready).messages.map(\.id), ["u"])
     // A turn that failed before it did anything has nothing to show.
     XCTAssertEqual(shown([asked, reply([thinking])], .error).messages.map(\.id), ["u"])
   }
@@ -150,6 +156,45 @@ final class ConversationWorkLinesTests: XCTestCase {
     XCTAssertEqual(ToolWorkPresentation.turnWorkLabel(duration: older.turns["b"]?.duration(at: Date()), isStopped: false), "Worked for 2m 15s")
     XCTAssertEqual(ToolWorkPresentation.turnWorkLabel(duration: nil, isStopped: false), "Worked")
     XCTAssertEqual(ToolWorkPresentation.turnWorkLabel(duration: 0.2, isStopped: false), "Worked for 1s")
+  }
+
+  func testTheSameMessageAskedAgainIsTimedFromItsNewStart() throws {
+    let start = Date(timeIntervalSince1970: 100)
+    var turn = TurnWork(key: "again", isRunning: true)
+    TurnWorkTimes.begin("again", at: start)
+    // The reply takes the place of its waiting row and goes on with the time.
+    TurnWorkTimes.begin("again", at: start + 3)
+    XCTAssertEqual(turn.duration(at: start + 5), 5)
+    TurnWorkTimes.end("again", at: start + 8)
+    turn.isRunning = false
+    XCTAssertEqual(turn.duration(at: start + 500), 8)
+
+    TurnWorkTimes.begin("again", at: start + 600)
+    turn.isRunning = true
+    XCTAssertEqual(turn.duration(at: start + 605), 5)
+    // Nobody saw this one end.
+    TurnWorkTimes.end("again", at: start + 900, wasSeen: false)
+    turn.isRunning = false
+    XCTAssertNil(turn.duration(at: start + 900))
+    // What the app says goes before what was measured.
+    (turn.started, turn.ended) = (start, start + 7)
+    XCTAssertEqual(turn.duration(at: start + 900, measured: 9), 7)
+  }
+
+  func testWhatIsCopiedKeepsTheFoldedWords() throws {
+    let all = [text("One more thing"), tool("draw"), text("Done")]
+    let turn = try XCTUnwrap(shown([asked, reply(all)], .ready).turns["a"])
+    XCTAssertEqual(turn.folded.count, 1)
+    XCTAssertEqual(assistantCopyText(turn.parts), "One more thing\n\nDone")
+  }
+
+  func testAPassingLineGivesItsPlaceToTheNext() {
+    let passing = ConversationWork.Line("Thinking", isPassing: true)
+    func live(_ lines: [ConversationWork.Line]) -> [String]? {
+      TurnWork.display([asked], status: .submitted) { _ in .init(lines: lines) }.turns[TurnWork.rowID]?.stretches[0]?.map(\.text)
+    }
+    XCTAssertEqual(live([passing, .init("Searching")]), ["Searching"])
+    XCTAssertEqual(live([.init("Searching"), passing]), ["Searching", "Thinking"])
   }
 
   func testACallWaitingForApprovalStillShows() {

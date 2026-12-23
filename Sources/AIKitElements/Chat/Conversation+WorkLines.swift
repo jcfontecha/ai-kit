@@ -72,8 +72,11 @@ public extension View {
   /// all of them. When a turn goes back to work after some words, its lines come below those words; the next words fold
   /// everything before them. What isn't work or words, such as a `data-*` part, always stays in sight.
   ///
-  /// Tool calls and reasoning aren't drawn themselves; a call waiting for the person's approval still is. Without this
-  /// modifier a conversation draws them as `ChatTheme.Tool.defaultGrouping` says.
+  /// Tool calls and reasoning aren't drawn themselves. Without this modifier a conversation draws them as
+  /// `ChatTheme.Tool.defaultGrouping` says.
+  ///
+  /// Approvals aren't handled yet: a call waiting for the person's approval is drawn, but the lines go on as if the turn
+  /// were working.
   ///
   /// ```swift
   /// Conversation(messages: chat.messages, status: chat.status)
@@ -82,8 +85,8 @@ public extension View {
   ///   }
   /// ```
   ///
-  /// - Parameter work: The work in a stretch of a reply, or in nil while there is none. A reply that says something and
-  ///   goes on working has several stretches, each asked for by itself.
+  /// - Parameter work: The work in a stretch of a reply, or in nil while there is none, also when the turn was stopped
+  ///   before it had one. A reply that says something and goes on working has several stretches, each asked for by itself.
   func conversationWorkLines(_ work: @escaping (_ reply: ChatMessage?) -> ConversationWork) -> some View {
     environment(\.conversationWork, ConversationWorkReader(work: work))
   }
@@ -116,6 +119,8 @@ struct TurnWork: Equatable {
   var hasMore = false
   var isRunning = false
   var isStopped = false
+  /// The message as it came. Folding is only for drawing: its words are copied and cited whole.
+  var parts: [ChatMessagePart] = []
   var started: Date?
   var ended: Date?
 
@@ -164,11 +169,26 @@ struct TurnWork: Equatable {
       shown.append(plain)
       turns[message.id] = turn
     }
-    if isBusy, messages.last?.role != .assistant {
-      shown.append(ChatMessage(id: rowID, role: .assistant, parts: [part(0)]))
-      turns[rowID] = TurnWork(key: messages.last?.id ?? rowID, stretches: [0: work(nil).lines], going: 0, isRunning: true)
+    if messages.last?.role != .assistant, isBusy || !messages.isEmpty {
+      let waiting = work(nil), key = key(of: messages)
+      if isBusy {
+        turns[rowID] = TurnWork(key: key, stretches: [0: shownLines(of: waiting)], going: 0, isRunning: true)
+      } else if waiting.isStopped {
+        turns[rowID] = TurnWork(key: key, showsHeader: true, isStopped: true, started: waiting.started, ended: waiting.ended)
+      }
+      if turns[rowID] != nil { shown.append(ChatMessage(id: rowID, role: .assistant, parts: [part(0)])) }
     }
     return (shown, turns)
+  }
+
+  /// The message that asked for the latest turn.
+  static func key(of messages: [ChatMessage]) -> String {
+    (messages.last?.role == .assistant ? messages.dropLast().last ?? messages.last : messages.last)?.id ?? rowID
+  }
+
+  /// A passing line gives its place to the one after it.
+  private static func shownLines(of work: ConversationWork) -> [ConversationWork.Line] {
+    work.lines.enumerated().filter { !$1.isPassing || $0 == work.lines.count - 1 }.map(\.element)
   }
 
   private static func turn(
@@ -219,10 +239,10 @@ struct TurnWork: Equatable {
       return work(stretch)
     }
     let whole = said(in: message.parts)
-    var turn = TurnWork(key: key, isRunning: isRunning, isStopped: whole.isStopped && !isRunning, started: whole.started, ended: whole.ended)
+    var turn = TurnWork(key: key, isRunning: isRunning, isStopped: whole.isStopped && !isRunning, parts: message.parts, started: whole.started, ended: whole.ended)
     // A finished stretch may have done nothing but think.
     for (index, stretch) in stretches.enumerated() where !stretch.work.isEmpty || (isWorking && index == stretches.count - 1) {
-      turn.stretches[stretch.place] = said(in: stretch.work).lines
+      turn.stretches[stretch.place] = shownLines(of: said(in: stretch.work))
     }
     if isWorking { turn.going = stretches.last?.place }
 
@@ -257,12 +277,53 @@ struct TurnWork: Equatable {
   }
 
   /// How long it took, or has so far.
-  /// - Parameter measured: What was measured of it here, which it goes on saying.
+  /// - Parameter measured: What was measured of it here, for as long as the app has no time of its own for it.
   @MainActor func duration(at now: Date, measured: TimeInterval? = nil) -> TimeInterval? {
-    if isRunning { return AssistantMeasuredDurationCache.startTime(for: key).map(now.timeIntervalSince) }
-    if let measured = measured ?? AssistantMeasuredDurationCache.duration(for: key) { return measured }
-    guard let started, let ended else { return nil }
-    return ended.timeIntervalSince(started)
+    if isRunning { return TurnWorkTimes.start(of: key).map(now.timeIntervalSince) }
+    if let started, let ended { return ended.timeIntervalSince(started) }
+    return measured ?? TurnWorkTimes.duration(of: key)
+  }
+}
+
+/// How long the turns of this run of the app took, by the message that asked. The same message asked again is timed from
+/// its new start.
+@MainActor enum TurnWorkTimes {
+  private static var starts: [String: Date] = [:]
+  private static var durations: [String: TimeInterval] = [:]
+
+  static func start(of key: String) -> Date? { starts[key] }
+  static func duration(of key: String) -> TimeInterval? { durations[key] }
+
+  /// The turn runs. The reply that takes the place of its waiting row goes on with its time.
+  static func begin(_ key: String, at date: Date) {
+    guard starts[key] == nil else { return }
+    starts[key] = date
+    durations[key] = nil
+  }
+
+  /// The turn ended.
+  /// - Parameter wasSeen: Whether the conversation was there for it. Otherwise nobody knows when it ended.
+  static func end(_ key: String, at date: Date, wasSeen: Bool = true) {
+    guard let start = starts.removeValue(forKey: key), wasSeen else { return }
+    durations[key] = date.timeIntervalSince(start)
+  }
+}
+
+/// A turn that runs or has ended.
+private struct TurnRun: Equatable {
+  let key: String
+  let isRunning: Bool
+}
+
+/// Times the latest turn also when it ends with no row to show for it.
+struct TurnTiming: ViewModifier {
+  let key: String?
+  let isRunning: Bool
+
+  func body(content: Content) -> some View {
+    content.onChange(of: isRunning, initial: true) { was, isRunning in
+      if let key, !isRunning { TurnWorkTimes.end(key, at: Date(), wasSeen: was) }
+    }
   }
 }
 
@@ -352,14 +413,13 @@ struct TurnWorkView: View {
     TurnWorkRoom(bottom: isShown && turn.hasMore ? TurnWorkMotion.gap : 0) { work }
       .animation(reduceMotion ? nil : TurnWorkMotion.move, value: isShown)
       .animation(reduceMotion ? nil : TurnWorkMotion.move, value: turn.showsHeader)
-      .onAppear {
-        if turn.isRunning { AssistantMeasuredDurationCache.storeStartTime(turn.started ?? Date(), for: turn.key) }
-      }
-      .onChange(of: turn.isRunning) { _, isRunning in
-        guard isRunning == false, let start = AssistantMeasuredDurationCache.startTime(for: turn.key) else { return }
-        let elapsed = Date().timeIntervalSince(start)
-        measured = elapsed
-        AssistantMeasuredDurationCache.storeDuration(elapsed, for: turn.key)
+      .onChange(of: TurnRun(key: turn.key, isRunning: turn.isRunning), initial: true) { was, run in
+        if run.isRunning {
+          TurnWorkTimes.begin(run.key, at: turn.started ?? Date())
+        } else {
+          TurnWorkTimes.end(run.key, at: Date(), wasSeen: was.isRunning && was.key == run.key)
+        }
+        measured = TurnWorkTimes.duration(of: run.key)
       }
   }
 

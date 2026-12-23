@@ -106,7 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `conversationWorkLines(_:)`: shows a turn's work as plain lines in the app's own words, the last four of them, with a
   circular loader after the one going on. At the reply's first words they fold into a `Worked for …` header in whole
   seconds (`Stopped after …` for a turn someone stopped), which opens to all of them. `data-*` parts stay in sight. Tool
-  calls and reasoning aren't drawn; a call waiting for approval still is. Off by default.
+  calls and reasoning aren't drawn. Approvals aren't handled yet: such a call shows, but the lines go on. Off by default.
 - `ClaudeCodeTransport(permissionMode:)`: Claude Code's `--permission-mode`. In `auto` Claude Code reviews
   actions itself instead of asking about each.
 

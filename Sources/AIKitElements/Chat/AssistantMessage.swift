@@ -684,7 +684,7 @@ public struct AssistantMessage: View {
       }
     }
     .messageContextMenu(isEnabled: usesTextSelection == false) {
-      let copyText = assistantCopyText(parts)
+      let copyText = assistantCopyText(turnWork?.parts ?? parts)
       if copyText.isEmpty == false {
         Button("Copy") {
           if let resolvedOnCopy {
@@ -836,7 +836,7 @@ public struct AssistantMessage: View {
     case .sourceDocument(let title, let filename, let mediaType):
       return AnyView(SourceDocumentRow(title: title, filename: filename, mediaType: mediaType))
 
-    case .data(TurnWork.partType, let id, _):
+    case .data(TurnWork.partType, let id, _) where turnWork != nil:
       guard let turnWork, let place = id.flatMap({ Int($0) }) else { return AnyView(EmptyView()) }
       return place == 0
         ? AnyView(TurnWorkView(turn: turnWork, words: { reasoningTextView($0) }))
@@ -1021,7 +1021,7 @@ public extension View {
 }
 
 @MainActor
-enum AssistantMeasuredDurationCache {
+private enum AssistantMeasuredDurationCache {
   private static var startTimes: [String: Date] = [:]
   private static var durations: [String: TimeInterval] = [:]
 
