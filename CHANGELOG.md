@@ -166,6 +166,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The add menu's titles are no longer cut off at the accessibility text sizes.
 - A reply's row on iPhone and iPad grows with its words as they arrive and wrap, instead of cutting them off or
   running up into the row above.
+- Scrolling back to a short reply on iPhone and iPad no longer shows it too low, over the message below, when a longer
+  one had its cell before.
 - The Mac composer no longer cuts off the ends of its lines, or shows a scroll bar beside text that fits on a
   Mac set to always show scroll bars.
 - A turn that is stopped, disconnects or fails leaves its open text and reasoning finished where they stopped,

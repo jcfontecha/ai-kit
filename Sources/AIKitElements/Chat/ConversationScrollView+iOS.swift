@@ -106,8 +106,10 @@ private final class ConversationMessageCell: UICollectionViewCell {
     controller.safeAreaRegions = []
     controller.view.backgroundColor = .clear
     controller.view.translatesAutoresizingMaskIntoConstraints = false
-    controller.view.setContentHuggingPriority(.required, for: .vertical)
-    controller.view.setContentCompressionResistancePriority(.required, for: .vertical)
+    // The view is as high as its row, which is measured in `preferredLayoutAttributesFitting`. Its own height is still
+    // that of the message this cell held before, and a shorter one would be centered in it, over the row below.
+    controller.view.setContentHuggingPriority(.defaultLow, for: .vertical)
+    controller.view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
 
     parent.addChild(controller)
     contentView.addSubview(controller.view)
