@@ -131,7 +131,7 @@ public struct Conversation<MessageView: View>: View {
                   proxy.frame(in: .scrollView).minY
                 } action: { _, minY in
                   guard message.id == scroller.anchoredMessageID else { return }
-                  apply(scroller.anchorRowFrame(viewportTop: minY), proxy: proxy)
+                  scroller.reportFromLayout(anchorRowViewportTop: minY) { apply($0, proxy: proxy) }
                 }
             }
           }
@@ -150,7 +150,7 @@ public struct Conversation<MessageView: View>: View {
               // layout changes — never races the offset stream.
               proxy.frame(in: .named(conversationContentSpaceName)).maxY
             } action: { _, contentMaxY in
-              apply(scroller.endMarker(contentMaxY: contentMaxY), proxy: proxy)
+              scroller.reportFromLayout(endMarkerContentMaxY: contentMaxY) { apply($0, proxy: proxy) }
             }
 
           if scroller.spacerHeight > 0 {
@@ -181,7 +181,7 @@ public struct Conversation<MessageView: View>: View {
           bottomInset: geometry.contentInsets.bottom
         )
       } action: { _, newGeometry in
-        apply(scroller.geometryChange(newGeometry, totalDisplayCount: displayMessages.count), proxy: proxy)
+        scroller.reportFromLayout(geometry: (newGeometry, displayMessages.count)) { apply($0, proxy: proxy) }
       }
       .onScrollPhaseChange { _, newPhase, _ in
         apply(scroller.scrollPhase(Self.mapScrollPhase(newPhase)), proxy: proxy)

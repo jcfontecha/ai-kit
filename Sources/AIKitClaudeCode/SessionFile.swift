@@ -7,6 +7,10 @@ import AIKit
 /// conversation is the chain that ends at the newest message. A compaction starts a new chain
 /// whose boundary names the old one's end as `logicalParentUuid`; the chain continues there, so
 /// the conversation before `/compact` stays.
+///
+/// Tool calls made together branch: each result hangs off its own call, and the chain goes on from
+/// whichever was written last, past the calls after it. So a step's calls are taken from the whole
+/// file by the message they belong to, and results by the id of the call they answer.
 enum SessionFile {
   static func find(sessionID: String, in projects: URL) -> URL? {
     // Session ids are UUIDs; anything else never names a file.
@@ -24,15 +28,32 @@ enum SessionFile {
     return nil
   }
 
-  static func messages(from data: Data) throws -> [ChatMessage] {
+  /// - Parameter stillRunning: Claude Code is still writing the session, so a call with no result yet
+  ///   is running, not cut off.
+  static func messages(from data: Data, stillRunning: Bool = false) throws -> [ChatMessage] {
     var entries: [String: JSONValue] = [:]
+    var results: [String: JSONValue] = [:]
+    /// The entries of each assistant message, in the order they were written.
+    var steps: [String: [String]] = [:]
     var leaf: String?
     for line in data.split(separator: 0x0A) {
       guard let entry = try? JSONValue.decode(Data(line)), let uuid = entry["uuid"]?.string else { continue }
       entries[uuid] = entry
-      let type = entry["type"]?.string
-      if type == "user" || type == "assistant", entry["isSidechain"]?.bool != true {
+      switch entry["type"]?.string {
+      case "assistant":
+        guard entry["isSidechain"]?.bool != true else { continue }
+        if let step = entry["message"]?["id"]?.string { steps[step, default: []].append(uuid) }
         leaf = uuid
+      case "user":
+        let blocks = entry["message"]?["content"]?.array ?? []
+        for block in blocks where block["type"]?.string == "tool_result" {
+          if let id = block["tool_use_id"]?.string { results[id] = block }
+        }
+        // A result ends no branch of its own: the calls it was made with may come after its call.
+        let isResult = blocks.contains { $0["type"]?.string == "tool_result" }
+        if isResult == false, entry["isSidechain"]?.bool != true { leaf = uuid }
+      default:
+        continue
       }
     }
 
@@ -43,18 +64,50 @@ enum SessionFile {
       chain.append(entry)
       next = entry["parentUuid"]?.string ?? entry["logicalParentUuid"]?.string
     }
-    return conversation(chain.reversed())
+    chain.reverse()
+    return conversation(withWholeSteps(chain, steps: steps, entries: entries), results: results, stillRunning: stillRunning)
   }
 
-  private static func conversation(_ chain: [JSONValue]) -> [ChatMessage] {
+  /// The chain with the calls it passed by put back after the last entry of their step.
+  private static func withWholeSteps(
+    _ chain: [JSONValue],
+    steps: [String: [String]],
+    entries: [String: JSONValue]
+  ) -> [JSONValue] {
+    func calls(_ entry: JSONValue) -> [String] {
+      (entry["message"]?["content"]?.array ?? []).filter { $0["type"]?.string == "tool_use" }.compactMap { $0["id"]?.string }
+    }
+    func step(_ entry: JSONValue) -> String? {
+      entry["type"]?.string == "assistant" ? entry["message"]?["id"]?.string : nil
+    }
+    var shown = Set(chain.flatMap(calls))
+    var last: [String: Int] = [:]
+    for (index, entry) in chain.enumerated() { if let step = step(entry) { last[step] = index } }
+    return chain.enumerated().flatMap { index, entry -> [JSONValue] in
+      guard let step = step(entry), last[step] == index else { return [entry] }
+      let passed = (steps[step] ?? []).compactMap { entries[$0] }.filter { missed in
+        let calls = calls(missed)
+        guard calls.isEmpty == false, shown.isDisjoint(with: calls) else { return false }
+        shown.formUnion(calls)
+        return true
+      }
+      return [entry] + passed
+    }
+  }
+
+  private static func conversation(
+    _ chain: [JSONValue],
+    results: [String: JSONValue],
+    stillRunning: Bool
+  ) -> [ChatMessage] {
     var messages: [ChatMessage] = []
     var assistant: ChatMessage?
     var step: String?
 
-    func flush() {
+    func flush(last: Bool = false) {
       if var message = assistant {
         // A tool call with no result was cut off: the turn was stopped or the process ended.
-        for index in message.parts.indices {
+        for index in message.parts.indices where (last && stillRunning) == false {
           guard case .tool(var tool) = message.parts[index], tool.state == .inputAvailable else { continue }
           tool.state = .outputError(errorText: interruptedToolText)
           message.parts[index] = .tool(tool)
@@ -83,18 +136,6 @@ enum SessionFile {
         var parts: [ChatMessagePart] = []
         for block in blocks {
           switch block["type"]?.string {
-          case "tool_result":
-            guard let id = block["tool_use_id"]?.string else { continue }
-            let text = ToolResult.text(block["content"])
-            let failed = block["is_error"]?.bool == true
-            assistant?.updateTool(id) { tool in
-              if failed {
-                tool.state = .outputError(errorText: text)
-              } else {
-                tool.output = .string(text)
-                tool.state = .outputAvailable(preliminary: false)
-              }
-            }
           case "text":
             guard let text = block["text"]?.string, text.hasPrefix(interruptionMarker) == false else { continue }
             parts.append(.text(.init(id: "\(uuid)-\(parts.count)", text: text, state: .done)))
@@ -129,14 +170,24 @@ enum SessionFile {
             assistant?.parts.append(.reasoning(.init(id: partID, text: text, state: .done)))
           case "tool_use":
             guard let id = block["id"]?.string, let name = block["name"]?.string else { continue }
-            assistant?.parts.append(.tool(.init(
+            var tool = ChatToolPart(
               toolCallID: id,
               toolName: name,
               providerExecuted: true,
               dynamic: true,
               input: block["input"],
               state: .inputAvailable
-            )))
+            )
+            if let result = results[id] {
+              let text = ToolResult.text(result["content"])
+              if result["is_error"]?.bool == true {
+                tool.state = .outputError(errorText: text)
+              } else {
+                tool.output = .string(text)
+                tool.state = .outputAvailable(preliminary: false)
+              }
+            }
+            assistant?.parts.append(.tool(tool))
           default:
             continue
           }
@@ -146,7 +197,7 @@ enum SessionFile {
         continue
       }
     }
-    flush()
+    flush(last: true)
     return messages
   }
 
@@ -162,17 +213,6 @@ enum ToolResult {
   static func text(_ content: JSONValue?) -> String {
     if let text = content?.string { return text }
     return (content?.array ?? []).compactMap { $0["text"]?.string }.joined(separator: "\n")
-  }
-}
-
-extension ChatMessage {
-  mutating func updateTool(_ toolCallID: String, _ update: (inout ChatToolPart) -> Void) {
-    guard let index = parts.lastIndex(where: { part in
-      guard case .tool(let tool) = part else { return false }
-      return tool.toolCallID == toolCallID
-    }), case .tool(var tool) = parts[index] else { return }
-    update(&tool)
-    parts[index] = .tool(tool)
   }
 }
 #endif

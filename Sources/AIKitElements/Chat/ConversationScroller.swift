@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -16,6 +17,19 @@ final class ConversationScroller {
   private(set) var isFollowing: Bool = true
   private(set) var visibleCount: Int = ConversationScrollerConstants.messagePageSize
   private(set) var anchoredMessageID: String?
+
+  #if !os(iOS)
+  /// What layout has reported since the last settle.
+  private struct Reported {
+    var geometry: ConversationScrollGeometry?
+    var totalDisplayCount = 0
+    var endMarkerContentMaxY: CGFloat?
+    var anchorRowViewportTop: CGFloat?
+  }
+
+  @ObservationIgnored private var reported = Reported()
+  @ObservationIgnored private var settling: Task<Void, Never>?
+  #endif
 
   init(usesSynchronousLayout: Bool = false) {
     self.core = ConversationScrollerCore(usesSynchronousLayout: usesSynchronousLayout)
@@ -85,17 +99,56 @@ final class ConversationScroller {
     }
   }
 
-  func anchorRowFrame(viewportTop: CGFloat) -> ConversationScrollCommand? {
-    let command = core.handleAnchorRowFrame(viewportTop: viewportTop)
-    syncMirrors()
-    return command
-  }
-
   func endMarker(contentMaxY: CGFloat) -> ConversationScrollCommand? {
     let command = core.handleEndMarkerChange(contentMaxY: contentMaxY)
     syncMirrors()
     return command
   }
+
+  #if !os(iOS)
+  /// Takes in a scroll, end marker or anchored row position that SwiftUI reports while it lays the
+  /// conversation out, and decides on the last of each once that layout is over.
+  ///
+  /// Deciding at once would feed the layout that is still running: a position passed through on the
+  /// way (the offset before the size-change anchor has moved it) reads as the reader scrolling
+  /// away, that changes the anchor, the anchor moves the offset, and so on until AppKit stops the
+  /// app for laying one window out too many times.
+  func reportFromLayout(
+    geometry: (ConversationScrollGeometry, totalDisplayCount: Int)? = nil,
+    endMarkerContentMaxY: CGFloat? = nil,
+    anchorRowViewportTop: CGFloat? = nil,
+    perform: @escaping @MainActor (ConversationScrollCommand) -> Void
+  ) {
+    if let geometry { (reported.geometry, reported.totalDisplayCount) = geometry }
+    if let endMarkerContentMaxY { reported.endMarkerContentMaxY = endMarkerContentMaxY }
+    if let anchorRowViewportTop { reported.anchorRowViewportTop = anchorRowViewportTop }
+    guard settling == nil else { return }
+    settling = Task { [weak self] in
+      guard let self else { return }
+      self.settling = nil
+      if let command = self.settle() { perform(command) }
+    }
+  }
+
+  private func settle() -> ConversationScrollCommand? {
+    let last = reported
+    reported = Reported()
+    var command: ConversationScrollCommand?
+    // The end first: how far the reader is from it is measured against this layout's end.
+    if let end = last.endMarkerContentMaxY { core.endMarkerContentMaxY = end }
+    if let geometry = last.geometry {
+      command = core.handleGeometryChange(geometry, totalDisplayCount: last.totalDisplayCount)
+    }
+    if let end = last.endMarkerContentMaxY {
+      command = core.handleEndMarkerChange(contentMaxY: end) ?? command
+    }
+    if let top = last.anchorRowViewportTop {
+      command = core.handleAnchorRowFrame(viewportTop: top) ?? command
+    }
+    syncMirrors()
+    return command
+  }
+  #endif
 
   func scrollToEndRequested() -> ConversationScrollCommand {
     let command = core.scrollToEndRequested()

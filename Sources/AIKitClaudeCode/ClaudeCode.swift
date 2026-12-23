@@ -191,6 +191,14 @@ public struct ClaudeCode: Sendable, Equatable {
   ///
   /// - Throws: `ClaudeCodeError.sessionNotFound` when Claude Code has no file for `sessionID`.
   public func messages(sessionID: String) async throws -> [ChatMessage] {
+    try await Self.messages(in: sessionFile(sessionID: sessionID))
+  }
+
+  /// Where Claude Code keeps the session. It writes the file as it works, so an app that finds a
+  /// `claude` still at work on a session can watch the file and read it again as it changes.
+  ///
+  /// - Throws: `ClaudeCodeError.sessionNotFound` when Claude Code has no file for `sessionID`.
+  public func sessionFile(sessionID: String) async throws -> URL {
     // Claude Code says where it keeps its projects (it follows CLAUDE_CONFIG_DIR).
     guard let projects = try await authStatus()["projectsDirectory"]?.string else {
       throw ClaudeCodeError.unreadableStatus("no projectsDirectory field")
@@ -198,7 +206,16 @@ public struct ClaudeCode: Sendable, Equatable {
     guard let file = SessionFile.find(sessionID: sessionID, in: URL(fileURLWithPath: projects, isDirectory: true)) else {
       throw ClaudeCodeError.sessionNotFound(sessionID)
     }
-    return try SessionFile.messages(from: Data(contentsOf: file))
+    return file
+  }
+
+  /// The conversation in a session file.
+  ///
+  /// - Parameter stillRunning: A `claude` is still working on the session, so a tool call with no
+  ///   result yet is shown running rather than interrupted.
+  @concurrent
+  public static func messages(in sessionFile: URL, stillRunning: Bool = false) async throws -> [ChatMessage] {
+    try SessionFile.messages(from: Data(contentsOf: sessionFile), stillRunning: stillRunning)
   }
 }
 #endif
