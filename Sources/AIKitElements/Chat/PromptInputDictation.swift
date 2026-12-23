@@ -12,20 +12,47 @@ public extension View {
   ///
   /// The app needs `NSMicrophoneUsageDescription` in its Info.plist, and on macOS the audio input
   /// entitlement when sandboxed.
-  /// - Parameter dictation: The app's own, one for each draft, to keep a recording that couldn't be
-  ///   transcribed when the composer goes away, for the next one with the same dictation. Without it
-  ///   a recording is transcribed into the draft as the composer goes, and gone if that fails.
-  func promptInputDictation(_ model: any TranscriptionModel, keptIn dictation: PromptInputDictation? = nil) -> some View {
-    environment(\.promptInputDictationModel, model).environment(\.promptInputDictation, dictation)
+  /// - Parameter onEvent: Each step of a dictation, for the app's own log.
+  func promptInputDictation(
+    _ model: any TranscriptionModel, onEvent: @escaping @MainActor (PromptInputDictationEvent) -> Void = { _ in }
+  ) -> some View {
+    environment(\.promptInputDictationModel, model).environment(\.promptInputDictationEvents, onEvent)
   }
+
+  /// Names the draft in the composer, for what is kept with it past the composer: a recording whose
+  /// words didn't come is there again, with Try again, in the next composer of the same draft.
+  func promptInputDraftID(_ id: (any Hashable & Sendable)?) -> some View {
+    environment(\.promptInputDraftID, id.map { AnyHashable($0) })
+  }
+}
+
+/// What happened to a dictation, for an app's own log. Never what was said.
+public enum PromptInputDictationEvent: Sendable, Equatable {
+  case started
+  /// The microphone couldn't be used.
+  case couldNotStart(String)
+  /// Something else took the microphone or changed how the app uses sound.
+  case disturbed(String)
+  /// How long it recorded in seconds, for how long the person saw it record, and the loudest it got in decibels:
+  /// about -50 is quiet speech, and -120 or less is a microphone that gave nothing. No bytes is a file that couldn't
+  /// be read.
+  case stopped(recorded: Double, seen: Double, loudest: Double, bytes: Int)
+  /// The words came, so many letters, after so many seconds.
+  case transcribed(letters: Int, after: Double)
+  case failed(String)
+  case cancelled
 }
 
 private struct PromptInputDictationModelKey: EnvironmentKey {
   static var defaultValue: (any TranscriptionModel)? { nil }
 }
 
-private struct PromptInputKeptDictationKey: EnvironmentKey {
-  static var defaultValue: PromptInputDictation? { nil }
+private struct PromptInputDictationEventsKey: EnvironmentKey {
+  static var defaultValue: @MainActor (PromptInputDictationEvent) -> Void { { _ in } }
+}
+
+private struct PromptInputDraftIDKey: EnvironmentKey {
+  static var defaultValue: AnyHashable? { nil }
 }
 
 extension EnvironmentValues {
@@ -34,9 +61,14 @@ extension EnvironmentValues {
     set { self[PromptInputDictationModelKey.self] = newValue }
   }
 
-  var promptInputDictation: PromptInputDictation? {
-    get { self[PromptInputKeptDictationKey.self] }
-    set { self[PromptInputKeptDictationKey.self] = newValue }
+  var promptInputDictationEvents: @MainActor (PromptInputDictationEvent) -> Void {
+    get { self[PromptInputDictationEventsKey.self] }
+    set { self[PromptInputDictationEventsKey.self] = newValue }
+  }
+
+  var promptInputDraftID: AnyHashable? {
+    get { self[PromptInputDraftIDKey.self] }
+    set { self[PromptInputDraftIDKey.self] = newValue }
   }
 }
 
@@ -158,27 +190,11 @@ private enum PromptInputSound {
 }
 
 /// A dictation in the composer: the microphone recording, how loud it is, and its transcription.
-/// The recording is kept until its words are in the field, or the person cancels it.
+/// The recording is kept until its words are in the field, or the person cancels it: with its draft when that has a name,
+/// or else with its composer.
 @MainActor
 @Observable
-public final class PromptInputDictation {
-  /// What happened to a dictation, for an app's own log. Never what was said.
-  public enum Event: Sendable, Equatable {
-    case started
-    /// The microphone couldn't be used.
-    case couldNotStart(String)
-    /// Something else took the microphone or changed how the app uses sound.
-    case disturbed(String)
-    /// How long it recorded in seconds, for how long the person saw it record, and the loudest it got in decibels:
-    /// about -50 is quiet speech, and -120 or less is a microphone that gave nothing. No bytes is a file that couldn't
-    /// be read.
-    case stopped(recorded: Double, seen: Double, loudest: Double, bytes: Int)
-    /// The words came, so many letters, after so many seconds.
-    case transcribed(letters: Int, after: Double)
-    case failed(String)
-    case cancelled
-  }
-
+final class PromptInputDictation {
   enum Failure: Equatable {
     /// There is no recording: the microphone couldn't be used.
     case notRecorded
@@ -202,11 +218,24 @@ public final class PromptInputDictation {
     case failed(Failure)
   }
 
-  /// What the composer on screen gives a dictation to work with.
+  /// What a composer gives a dictation to work with, as the composer is now.
   struct Composer {
+    let id: UUID
     let model: any TranscriptionModel
-    /// Gets the words. It resets the dictation itself, so it can animate that with the words landing.
-    let deliver: @MainActor (String, PromptInputDictationOutcome) -> Void
+    var onEvent: @MainActor (PromptInputDictationEvent) -> Void = { _ in }
+    /// Gets the words and where they were spoken for. It resets the dictation itself, so it can animate that with the
+    /// words landing.
+    let deliver: @MainActor (String, PromptInputDictationDestination, PromptInputDictationOutcome) -> Void
+  }
+
+  /// The dictations of the drafts that have a name.
+  @ObservationIgnored private static var drafts: [AnyHashable: PromptInputDictation] = [:]
+
+  static func of(draft: AnyHashable) -> PromptInputDictation {
+    if let dictation = drafts[draft] { return dictation }
+    let dictation = PromptInputDictation(draft: draft) { try PromptInputMicrophone() }
+    drafts[draft] = dictation
+    return dictation
   }
 
   private(set) var phase: Phase = .idle
@@ -232,10 +261,11 @@ public final class PromptInputDictation {
   /// Longer than this without words, transcribing has failed.
   @ObservationIgnored private let patience: Duration
 
-  @ObservationIgnored private let onEvent: @MainActor (Event) -> Void
+  @ObservationIgnored private let draft: AnyHashable?
+  /// The one the words go to: the last to come on screen of those that still are, or the last there was.
   @ObservationIgnored private var composer: Composer?
-  /// The composers on screen: one that is made anew is there twice for a moment.
-  @ObservationIgnored private var composers = 0
+  /// Those on screen, in the order they came: one that is made anew is there twice for a moment.
+  @ObservationIgnored private var composers: [Composer] = []
   @ObservationIgnored private let record: @MainActor () throws -> any PromptInputRecorder
   @ObservationIgnored private var recorder: (any PromptInputRecorder)?
   /// How long it had recorded when it was last seen to.
@@ -252,15 +282,10 @@ public final class PromptInputDictation {
   @ObservationIgnored private var preparation: Task<Void, Never>?
   @ObservationIgnored private var watching: [Task<Void, Never>] = []
 
-  public convenience init(onEvent: @escaping @MainActor (Event) -> Void = { _ in }) {
-    self.init(onEvent: onEvent) { try PromptInputMicrophone() }
-  }
+  convenience init() { self.init { try PromptInputMicrophone() } }
 
-  init(
-    onEvent: @escaping @MainActor (Event) -> Void, patience: Duration = .seconds(90),
-    record: @escaping @MainActor () throws -> any PromptInputRecorder
-  ) {
-    self.onEvent = onEvent
+  init(draft: AnyHashable? = nil, patience: Duration = .seconds(90), record: @escaping @MainActor () throws -> any PromptInputRecorder) {
+    self.draft = draft
     self.patience = patience
     self.record = record
   }
@@ -275,27 +300,35 @@ public final class PromptInputDictation {
 
   // MARK: The composer
 
-  /// A composer is on screen, and what is said goes to it from here on.
+  private func onEvent(_ event: PromptInputDictationEvent) { composer?.onEvent(event) }
+
+  /// A composer is on screen, or something about it changed.
   func appeared(_ composer: Composer) {
-    composers += 1
-    self.composer = composer
+    if let place = composers.firstIndex(where: { $0.id == composer.id }) { composers[place] = composer } else { composers.append(composer) }
+    self.composer = composers.last
   }
 
   /// The composer went away. What was being said goes into its draft, unless another took its place.
-  func disappeared() {
-    composers -= 1
+  func disappeared(_ id: UUID) {
+    composers.removeAll { $0.id == id }
+    if let next = composers.last { composer = next }
     letGo()
     guard phase == .recording else { return }
     Task {
       try? await Task.sleep(for: .seconds(0.6))
-      if composers == 0 { finish(.insert) }
+      if composers.isEmpty { finish(.insert) }
     }
   }
 
-  /// A composer that went away is kept only for words on their way to its draft.
+  /// A composer that went away is kept only for words on their way to its draft, and a draft's dictation only while there
+  /// is something in it.
   private func letGo() {
+    guard composers.isEmpty else { return }
     switch phase {
-    case .idle, .failed: if composers == 0 { composer = nil }
+    case .idle:
+      composer = nil
+      if let draft, Self.drafts[draft] === self { Self.drafts[draft] = nil }
+    case .failed: composer = nil
     case .recording, .transcribing: break
     }
   }
@@ -321,6 +354,7 @@ public final class PromptInputDictation {
   func start(for destination: PromptInputDictationDestination, in composer: Composer) {
     guard phase == .idle || phase == .failed(.notRecorded) else { return }
     self.composer = composer
+    if let draft { Self.drafts[draft] = self }
     self.destination = destination
     levels = []
     loudest = -160
@@ -387,8 +421,9 @@ public final class PromptInputDictation {
           onEvent(.failed(isQuiet ? "no words, and it was quiet" : "no words, though it wasn't quiet"))
           return fail(isQuiet ? .heardNothing : .notTranscribed)
         }
-        // Whichever composer is on screen by now. Without one, nobody sees it being sent.
-        self.composer?.deliver(text, composers == 0 ? .insert : outcome)
+        // To the composer on screen by now, as it is now. Without one the words go in the draft: nobody would see them being
+        // sent, and a question's answer goes with its composer.
+        if composers.isEmpty { composer?.deliver(text, .draft, .insert) } else { composer?.deliver(text, destination, outcome) }
       } catch {
         guard attempt == self.attempt else { return }
         onEvent(.failed("transcribing: \(Self.name(of: error))"))

@@ -11,8 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dictation never ends without a word. A recording that is silent, can't be read or isn't transcribed says so in the
   composer's own row, with Try again, and is kept until its words are in the field or it is cancelled, which a question in the composer allows too. What was said lands in the draft
-  too when a call, another sound or the composer going away ends it. `promptInputDictation(_:keptIn:)` keeps a
-  recording past its composer, and `PromptInputDictation(onEvent:)` tells an app's log each step, never the words.
+  too when a call, another sound or the composer going away ends it. `promptInputDraftID(_:)` names a draft, whose
+  recording is then there again in its next composer. `promptInputDictation(_:onEvent:)` tells an app's log each step,
+  never the words.
 - One dictation records at a time, and the app's own sound settings come back after it.
 - `TranscriptionModel.prepare()` fetches a language ahead of time. The composer asks for it once the microphone is allowed.
 

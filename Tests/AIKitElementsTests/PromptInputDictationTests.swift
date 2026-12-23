@@ -90,22 +90,28 @@ final class PromptInputDictationKeepingTests: XCTestCase {
   }
 
   private var recorder = Recorder()
-  private var events: [PromptInputDictation.Event] = []
+  private var events: [PromptInputDictationEvent] = []
   private var delivered: [String] = []
   private var outcomes: [PromptInputDictationOutcome] = []
+  private var destinations: [PromptInputDictationDestination] = []
 
   private func dictation(
     _ model: any TranscriptionModel, patience: Duration = .seconds(90)
   ) -> (PromptInputDictation, PromptInputDictation.Composer) {
     recorder = Recorder()
-    let dictation = PromptInputDictation(onEvent: { self.events.append($0) }, patience: patience) { self.recorder }
-    let composer = PromptInputDictation.Composer(model: model) { [weak dictation] text, outcome in
-      self.delivered.append(text)
+    let dictation = PromptInputDictation(patience: patience) { self.recorder }
+    let composer = composer(of: dictation, model)
+    dictation.appeared(composer)
+    return (dictation, composer)
+  }
+
+  private func composer(of dictation: PromptInputDictation, _ model: any TranscriptionModel, named name: String = "") -> PromptInputDictation.Composer {
+    .init(id: UUID(), model: model, onEvent: { self.events.append($0) }) { [weak dictation] text, destination, outcome in
+      self.delivered.append(name + text)
+      self.destinations.append(destination)
       self.outcomes.append(outcome)
       dictation?.reset()
     }
-    dictation.appeared(composer)
-    return (dictation, composer)
   }
 
   private func until(_ condition: () async -> Bool) async throws {
@@ -167,7 +173,7 @@ final class PromptInputDictationKeepingTests: XCTestCase {
     dictation.finish(.insert)
     try await until { dictation.phase == .failed(.notTranscribed) }
     // Also when the composer went away, for the next one.
-    dictation.disappeared()
+    dictation.disappeared(composer.id)
     dictation.appeared(composer)
     dictation.tryAgain(in: composer)
     try await until { dictation.phase == .idle }
@@ -207,7 +213,7 @@ final class PromptInputDictationKeepingTests: XCTestCase {
   func testOneRecordsAtATime() async throws {
     let (first, composer) = dictation(Model(.success("The first.")))
     first.start(for: .draft, in: composer)
-    let second = PromptInputDictation(onEvent: { _ in }) { Recorder() }
+    let second = PromptInputDictation { Recorder() }
     second.start(for: .draft, in: composer)
     XCTAssertEqual(second.phase, .recording)
     try await until { first.phase == .idle }
@@ -217,8 +223,8 @@ final class PromptInputDictationKeepingTests: XCTestCase {
   }
 
   func testAMicrophoneThatDoesNotStartIsSaid() {
-    let dictation = PromptInputDictation(onEvent: { self.events.append($0) }) { throw PromptInputDictationError.microphoneUnavailable }
-    dictation.start(for: .draft, in: .init(model: Model()) { _, _ in })
+    let dictation = PromptInputDictation { throw PromptInputDictationError.microphoneUnavailable }
+    dictation.start(for: .draft, in: composer(of: dictation, Model()))
     XCTAssertEqual(dictation.phase, .failed(.notRecorded))
     XCTAssertTrue(events.contains { if case .couldNotStart = $0 { true } else { false } })
   }
@@ -236,18 +242,65 @@ final class PromptInputDictationKeepingTests: XCTestCase {
   }
 
   func testWhatWasSaidLandsWhenTheComposerGoes() async throws {
-    let (dictation, composer) = dictation(Model(.success("Before it closed.")))
-    dictation.start(for: .draft, in: composer)
+    let model = Model(.success("Before it closed.")), question = PromptInputDictationDestination.question(id: "store", requestID: "first")
+    let (dictation, first) = dictation(model)
+    dictation.start(for: question, in: first)
     // One made anew takes its place, and it goes on.
-    dictation.appeared(composer)
-    dictation.disappeared()
+    let second = composer(of: dictation, model)
+    dictation.appeared(second)
+    dictation.disappeared(first.id)
     try await Task.sleep(for: .seconds(0.8))
     XCTAssertEqual(dictation.phase, .recording)
-    dictation.disappeared()
+    dictation.disappeared(second.id)
     try await until { dictation.phase == .idle }
     XCTAssertEqual(delivered, ["Before it closed."])
-    // Nobody saw it being sent.
+    // Nobody saw it being sent, and the question's own field is gone.
     XCTAssertEqual(outcomes, [.insert])
+    XCTAssertEqual(destinations, [.draft])
+  }
+
+  func testWordsGoToTheComposerThatIsThere() async throws {
+    let model = Model(.success("Here.")), question = PromptInputDictationDestination.question(id: "store", requestID: "first")
+    let (dictation, first) = dictation(model)
+    dictation.start(for: question, in: first)
+    // Another of the same draft comes and goes meanwhile.
+    let second = composer(of: dictation, model, named: "second: ")
+    dictation.appeared(second)
+    dictation.finish(.send)
+    dictation.disappeared(second.id)
+    // The first is asked something else by now, and is told what the words were for.
+    dictation.appeared(.init(id: first.id, model: model) { [weak dictation] text, destination, outcome in
+      self.delivered.append("asked anew: " + text)
+      self.destinations.append(destination)
+      self.outcomes.append(outcome)
+      dictation?.reset()
+    })
+    try await until { dictation.phase == .idle }
+    XCTAssertEqual(delivered, ["asked anew: Here."])
+    XCTAssertEqual(destinations, [question])
+  }
+
+  func testADraftKeepsItsRecordingAndForgetsItAfterwards() async throws {
+    let draft = AnyHashable(UUID()), kept = PromptInputDictation.of(draft: draft)
+    XCTAssertTrue(PromptInputDictation.of(draft: draft) === kept)
+    XCTAssertFalse(PromptInputDictation.of(draft: AnyHashable(UUID())) === kept)
+    let composer = composer(of: kept, Model())
+    kept.appeared(composer)
+    kept.disappeared(composer.id)
+    XCTAssertFalse(PromptInputDictation.of(draft: draft) === kept)
+
+    recorder = Recorder()
+    let failing = PromptInputDictation(draft: draft) { self.recorder }
+    let first = self.composer(of: failing, Model(.failure(CocoaError(.featureUnsupported))))
+    failing.appeared(first)
+    failing.start(for: .draft, in: first)
+    failing.finish(.insert)
+    failing.disappeared(first.id)
+    try await until { failing.phase == .failed(.notTranscribed) }
+    // The next composer of the draft finds it, with its recording.
+    XCTAssertTrue(PromptInputDictation.of(draft: draft) === failing)
+    XCTAssertFalse(recorder.isGone)
+    failing.cancel()
   }
 
   func testCancelThrowsItAway() async throws {

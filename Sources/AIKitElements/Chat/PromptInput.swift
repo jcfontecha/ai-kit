@@ -353,7 +353,8 @@ public struct PromptInputField: View {
   @Environment(\.promptInputSendLabel) private var sendLabel
   @Environment(\.promptInputQuestion) private var questionStore
   @Environment(\.promptInputDictationModel) private var dictationModel
-  @Environment(\.promptInputDictation) private var keptDictation
+  @Environment(\.promptInputDictationEvents) private var dictationEvents
+  @Environment(\.promptInputDraftID) private var draftID
   @Environment(\.promptInputCiteRequest) private var citeRequest
   @Environment(\.openURL) private var openURL
 
@@ -374,7 +375,9 @@ public struct PromptInputField: View {
   @State private var questionSession = PromptInputQuestionSession()
   @State private var questionAutoAdvanceTask: Task<Void, Never>?
   @State private var questionSelectionCount = 0
+  /// For a draft without a name.
   @State private var ownDictation = PromptInputDictation()
+  @State private var composerID = UUID()
   /// The press on the microphone (or on send, recording) under way.
   @State private var micPress: MicPress?
   @GestureState private var micIsPressed = false
@@ -506,8 +509,13 @@ public struct PromptInputField: View {
       // Only for somebody who has dictated before: it can be a download.
       if let dictationModel, AVAudioApplication.shared.recordPermission == .granted { dictation.prepare(dictationModel) }
     }
-    .onChange(of: dictationModel == nil) { _, isGone in
-      if isGone { cancelDictation() }
+    // Words on their way go by the model, the draft and the question there are when they land.
+    .onChange(of: [dictationModel?.id, questionRequest?.id]) {
+      if let dictationComposer { dictation.appeared(dictationComposer) } else { dictation.disappeared(composerID) }
+    }
+    .onChange(of: draftID) { old, _ in
+      (old.map(PromptInputDictation.of) ?? ownDictation).disappeared(composerID)
+      if let dictationComposer { dictation.appeared(dictationComposer) }
     }
     .onChange(of: text) { _, newValue in
       guard let draft = dictatedDraft else { return }
@@ -565,7 +573,7 @@ public struct PromptInputField: View {
       questionAutoAdvanceTask?.cancel()
       holdTask?.cancel()
       permissionTask?.cancel()
-      if dictationModel != nil { dictation.disappeared() }
+      dictation.disappeared(composerID)
       focusTask?.cancel()
       focusTask = nil
       internalFocusRequestID = 0
@@ -922,8 +930,8 @@ public struct PromptInputField: View {
 
   // MARK: Dictation
 
-  /// The app's own, which outlives this composer, or this one's.
-  private var dictation: PromptInputDictation { keptDictation ?? ownDictation }
+  /// The draft's, which outlives this composer, or this one's.
+  private var dictation: PromptInputDictation { draftID.map(PromptInputDictation.of) ?? ownDictation }
 
   private var isDictating: Bool {
     dictation.isActive
@@ -1181,10 +1189,9 @@ public struct PromptInputField: View {
 
   /// This composer, for the dictation to bring its words to.
   private var dictationComposer: PromptInputDictation.Composer? {
-    dictationModel.map { model in
-      .init(model: model) { transcript, outcome in
+    dictationModel.map { [dictation] model in
+      .init(id: composerID, model: model, onEvent: dictationEvents) { transcript, destination, outcome in
         withAnimation(.smooth(duration: 0.35)) {
-          let destination = dictation.destination
           dictation.reset()
           deliverDictation(transcript, to: destination, outcome)
         }
