@@ -30,7 +30,7 @@ public struct Conversation<MessageView: View>: View {
   @Environment(\.conversationDebugOverlayEnabled) private var debugOverlayEnabled
   @Environment(\.conversationTopOverlayHeight) private var topOverlayHeight
   @Environment(\.conversationScrollToLatestRequest) private var scrollToLatestRequest
-  @Environment(\.conversationWorkLine) private var workLine
+  @Environment(\.conversationWork) private var work
 
   #if !os(iOS)
   @State private var position = ScrollPosition(edge: .bottom)
@@ -63,7 +63,7 @@ public struct Conversation<MessageView: View>: View {
   }
 
   public var body: some View {
-    let displayMessages = displayMessages
+    let (displayMessages, turns) = display
     let visibleMessages = Array(displayMessages.suffix(min(scroller.visibleCount, displayMessages.count)))
     let rows = visibleMessages.map { message in
       let isSent = message.role == .user
@@ -83,7 +83,7 @@ public struct Conversation<MessageView: View>: View {
         safeAreaGlobalFrame: safeAreaGlobalFrame,
         showsScrollButton: showsScrollButton,
         scrollToLatestRequest: scrollToLatestRequest.wrappedValue,
-        messageView: { row($0) }
+        messageView: { row($0, turn: turns[$0.id]) }
       )
       .ignoresSafeArea(.container, edges: [.top, .bottom])
 
@@ -114,6 +114,7 @@ public struct Conversation<MessageView: View>: View {
       key: ConversationIsAtLatestForScrollButtonPreferenceKey.self,
       value: scroller.isAtEnd
     )
+    .modifier(turnTiming)
     #else
     ScrollViewReader { proxy in
       ScrollView {
@@ -125,7 +126,7 @@ public struct Conversation<MessageView: View>: View {
         VStack(alignment: .leading, spacing: 0) {
           LazyVStack(alignment: .leading, spacing: theme.spacing.messageRow) {
             ForEach(visibleMessages) { message in
-              row(message)
+              row(message, turn: turns[message.id])
                 .id(message.id)
                 .onGeometryChange(for: CGFloat.self) { proxy in
                   proxy.frame(in: .scrollView).minY
@@ -216,6 +217,7 @@ public struct Conversation<MessageView: View>: View {
       key: ConversationIsAtLatestForScrollButtonPreferenceKey.self,
       value: scroller.isAtEnd
     )
+    .modifier(turnTiming)
     #endif
   }
 
@@ -260,19 +262,30 @@ public struct Conversation<MessageView: View>: View {
   }
   #endif
 
-  private var displayMessages: [ChatMessage] {
+  private var display: (messages: [ChatMessage], turns: [String: TurnWork]) {
     let shown = messages.filter { $0.role != .system }
-    guard let workLine else { return shown }
-    return ConversationWorkLine.displayMessages(shown, status: status, words: workLine.words)
+    guard let work else { return (shown, [:]) }
+    return TurnWork.display(
+      shown, status: status, splitting: theme.tool.defaultGrouping?.alwaysVisibleDataTypes ?? [], work: work.work)
   }
 
-  @ViewBuilder
-  private func row(_ message: ChatMessage) -> some View {
-    if let words = ConversationWorkLine.words(of: message) {
-      ConversationWorkLineView(words: words)
-    } else {
-      messageView(message)
+  private var turnTiming: TurnTiming {
+    TurnTiming(
+      key: work == nil ? nil : TurnWork.key(of: messages.filter { $0.role != .system }),
+      isRunning: status == .submitted || status == .streaming)
+  }
+
+  private func row(_ message: ChatMessage, turn: TurnWork?) -> some View {
+    Group {
+      if turn != nil, message.id == TurnWork.rowID {
+        AssistantMessage(parts: message.parts)
+      } else {
+        messageView(message)
+      }
     }
+    .environment(\.turnWork, turn)
+    // The header holds still as its lines open below it, on iPhone too.
+    .transformEnvironment(\.conversationWillResizeRow) { if turn != nil { $0 = .init(scroller: scroller) } }
   }
 
   #if DEBUG
@@ -333,7 +346,7 @@ public struct Conversation<MessageView: View>: View {
       "geometry.topInset=\(String(format: "%.1f", geometry.topInset))",
       "geometry.bottomInset=\(String(format: "%.1f", geometry.bottomInset))",
       "visibleCount=\(core.visibleCount)",
-      "displayMessages.count=\(displayMessages.count)",
+      "displayMessages.count=\(display.messages.count)",
     ].joined(separator: "\n")
   }
   #endif

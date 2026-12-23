@@ -103,15 +103,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `conversationScrollsToSentMessages(_:)`: takes a reader who is further up to the end when they send a message. Off
   by default.
 - `conversationSoftensTopEdge(_:)`: gives an iPhone or iPad conversation the system's soft scroll edge at its top.
-- `conversationWorkLine(_:)`: shows a turn's work as one plain line with a circular loader, its words changing
-  in place, and nothing left of it once the reply is written. Tool calls and reasoning aren't drawn; a call
-  waiting for approval still is. Off by default.
+- `conversationWorkLines(_:)`: shows a turn's work as plain lines in the app's own words, the last four of them, with a
+  circular loader after the one going on. At the reply's first words they fold into a `Worked for …` header in whole
+  seconds (`Stopped after …` for a turn someone stopped), which opens to all of them. `data-*` parts stay in sight. Tool
+  calls and reasoning aren't drawn. Approvals aren't handled yet: such a call shows, but the lines go on. Off by default.
 - `ClaudeCodeTransport(permissionMode:)`: Claude Code's `--permission-mode`. In `auto` Claude Code reviews
   actions itself instead of asking about each.
 
 ### Changed
 
-- `conversationWorkLine(_:)`: the line's text is as large as the reply's (`.body`, was `.subheadline`).
 - `ApprovalBanner` is one flat card in the transcript's own colors. It no longer has yellow-tinted glass and a
   warning triangle, which macOS turned gray in a window behind another. `title` is optional, and a tool waiting
   for approval shows only what will run.
@@ -166,6 +166,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The add menu's titles are no longer cut off at the accessibility text sizes.
 - A reply's row on iPhone and iPad grows with its words as they arrive and wrap, instead of cutting them off or
   running up into the row above.
+- Scrolling back to a short reply on iPhone and iPad no longer shows it too low, over the message below, when a longer
+  one had its cell before.
 - The Mac composer no longer cuts off the ends of its lines, or shows a scroll bar beside text that fits on a
   Mac set to always show scroll bars.
 - A turn that is stopped, disconnects or fails leaves its open text and reasoning finished where they stopped,
