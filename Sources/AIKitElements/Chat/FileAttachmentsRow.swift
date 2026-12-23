@@ -127,7 +127,8 @@ enum AttachmentThumbnail {
   static func load(_ attachment: ChatFilePart, maxPixelSize: Int, loadsLinks: Bool) async -> CGImage? {
     let key = makeAttachmentThumbnailCacheKey(attachment: attachment, maxPixelSize: maxPixelSize)
     if let cached = await AttachmentThumbnailCache.shared.get(key) { return cached }
-    let created = await Task.detached(priority: .utility) { () -> CGImage? in
+    // Someone is looking at its empty place. Any lower, and it waits for as long as the app is busy with something else.
+    let created = await Task.detached(priority: .userInitiated) { () -> CGImage? in
       var data = attachmentDataForThumbnail(attachment: attachment)
       if data == nil, loadsLinks, case .url(let url) = attachment.data { data = try? await URLSession.shared.data(from: url).0 }
       guard let data else { return nil }
