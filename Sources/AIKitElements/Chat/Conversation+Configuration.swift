@@ -12,6 +12,10 @@ private struct ConversationAnchorsNewUserMessagesToTopKey: EnvironmentKey {
   static let defaultValue: Bool = false
 }
 
+private struct ConversationScrollsToSentMessagesKey: EnvironmentKey {
+  static let defaultValue: Bool = false
+}
+
 private struct ConversationDebugOverlayEnabledKey: EnvironmentKey {
   static let defaultValue: Bool = false
 }
@@ -32,6 +36,11 @@ extension EnvironmentValues {
   var conversationPreviousItemPeek: CGFloat {
     get { self[ConversationPreviousItemPeekKey.self] }
     set { self[ConversationPreviousItemPeekKey.self] = newValue }
+  }
+
+  var conversationScrollsToSentMessages: Bool {
+    get { self[ConversationScrollsToSentMessagesKey.self] }
+    set { self[ConversationScrollsToSentMessagesKey.self] = newValue }
   }
 
   var conversationSoftensTopEdge: Bool {
@@ -88,6 +97,12 @@ public extension View {
   func conversationAnchorsNewUserMessagesToTop(_ enabled: Bool, peek: CGFloat = 64) -> some View {
     environment(\.conversationAnchorsNewUserMessagesToTop, enabled)
       .environment(\.conversationPreviousItemPeek, peek)
+  }
+
+  /// Takes a reader who is further up to the end when they send a message. Without it they stay where they are. A message
+  /// that is scrolled to the top (`conversationAnchorsNewUserMessagesToTop(_:peek:)`) still is.
+  func conversationScrollsToSentMessages(_ scrolls: Bool = true) -> some View {
+    environment(\.conversationScrollsToSentMessages, scrolls)
   }
 
   func conversationDebugOverlayEnabled(_ enabled: Bool) -> some View {
