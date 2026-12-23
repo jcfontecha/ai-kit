@@ -189,8 +189,10 @@ public struct ClaudeCode: Sendable, Equatable {
   /// A past session's conversation, read from Claude Code's own session file, for
   /// `ChatStore`'s initial messages when a chat opens again with `--resume`.
   ///
+  /// - Parameter stillRunning: A `claude` is still working on the session, so a tool call with no
+  ///   result yet is shown running rather than interrupted.
   /// - Throws: `ClaudeCodeError.sessionNotFound` when Claude Code has no file for `sessionID`.
-  public func messages(sessionID: String) async throws -> [ChatMessage] {
+  public func messages(sessionID: String, stillRunning: Bool = false) async throws -> [ChatMessage] {
     // Claude Code says where it keeps its projects (it follows CLAUDE_CONFIG_DIR).
     guard let projects = try await authStatus()["projectsDirectory"]?.string else {
       throw ClaudeCodeError.unreadableStatus("no projectsDirectory field")
@@ -198,7 +200,7 @@ public struct ClaudeCode: Sendable, Equatable {
     guard let file = SessionFile.find(sessionID: sessionID, in: URL(fileURLWithPath: projects, isDirectory: true)) else {
       throw ClaudeCodeError.sessionNotFound(sessionID)
     }
-    return try SessionFile.messages(from: Data(contentsOf: file))
+    return try SessionFile.messages(from: Data(contentsOf: file), stillRunning: stillRunning)
   }
 }
 #endif

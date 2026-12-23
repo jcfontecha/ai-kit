@@ -223,6 +223,48 @@ final class ClaudeCodeTests: XCTestCase {
     XCTAssertEqual(tool.state, .outputError(errorText: SessionFile.interruptedToolText))
   }
 
+  /// Tool calls made together, as Claude Code writes them: each result hangs off its own call, so
+  /// only the last one is on the chain to the newest message.
+  func testHistoryKeepsEveryResultOfToolCallsMadeTogether() throws {
+    let lines = [
+      #"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"Look"}}"#,
+      #"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#,
+      #"{"type":"assistant","uuid":"a2","parentUuid":"a1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Read","input":{}}]}}"#,
+      #"{"type":"assistant","uuid":"a3","parentUuid":"a2","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t3","name":"Read","input":{}}]}}"#,
+      #"{"type":"user","uuid":"r1","parentUuid":"a1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"one"}]}}"#,
+      #"{"type":"user","uuid":"r2","parentUuid":"a2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"no file"}]}}"#,
+      #"{"type":"user","uuid":"r3","parentUuid":"a3","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t3","content":"three"}]}}"#,
+      #"{"type":"assistant","uuid":"a4","parentUuid":"r3","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"Done"}]}}"#,
+    ]
+    let messages = try SessionFile.messages(from: Data(lines.joined(separator: "\n").utf8))
+    XCTAssertEqual(messages.map(\.id), ["u1", "a1"])
+    XCTAssertEqual(tools(in: messages).map(\.state), [
+      .outputAvailable(preliminary: false), .outputError(errorText: "no file"), .outputAvailable(preliminary: false),
+    ])
+    XCTAssertEqual(tools(in: messages).map(\.output), [.string("one"), nil, .string("three")])
+  }
+
+  func testACallWithNoResultIsRunningWhileClaudeCodeStillIs() throws {
+    let lines = [
+      #"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"First"}}"#,
+      #"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#,
+      #"{"type":"user","uuid":"u2","parentUuid":"a1","message":{"role":"user","content":"Second"}}"#,
+      #"{"type":"assistant","uuid":"a2","parentUuid":"u2","message":{"id":"m2","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{}}]}}"#,
+    ]
+    let data = Data(lines.joined(separator: "\n").utf8)
+    let cutOff = ChatToolPart.State.outputError(errorText: SessionFile.interruptedToolText)
+    // The turn before the last ended without its result whatever runs now.
+    XCTAssertEqual(tools(in: try SessionFile.messages(from: data, stillRunning: true)).map(\.state), [cutOff, .inputAvailable])
+    XCTAssertEqual(tools(in: try SessionFile.messages(from: data)).map(\.state), [cutOff, cutOff])
+  }
+
+  private func tools(in messages: [ChatMessage]) -> [ChatToolPart] {
+    messages.flatMap(\.parts).compactMap { part in
+      guard case .tool(let tool) = part else { return nil }
+      return tool
+    }
+  }
+
   func testHistoryKeepsTheConversationBeforeACompaction() throws {
     let lines = [
       #"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"Before"}}"#,
