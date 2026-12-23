@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `PromptInputPhotosButton(confirms: true)`: the photo panel has an Attach button that says how many photos are
+  picked. Only that attaches them; Back, or a tap outside the panel, leaves the message as it was.
 - `ChatTransport.addToolApprovalResponse(_:)` and `addToolOutput(_:)`: a transport gets the
   user's tool answers while its stream is still open. Both do nothing by default.
 - `AIKitClaudeCode` (macOS): `ClaudeCode` finds the user's own installed `claude`, reports its
@@ -152,6 +154,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `PromptInput` at the accessibility text sizes shows four lines before it scrolls, not eight, so its
+  buttons stay above the keyboard. The arrow, Stop and check no longer outgrow their circle.
+- The add menu's titles are no longer cut off at the accessibility text sizes.
 - A reply's row on iPhone and iPad grows with its words as they arrive and wrap, instead of cutting them off or
   running up into the row above.
 - The Mac composer no longer cuts off the ends of its lines, or shows a scroll bar beside text that fits on a

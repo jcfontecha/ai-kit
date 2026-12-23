@@ -11,11 +11,14 @@ import UniformTypeIdentifiers
 /// On iOS the menu turns into a photo panel over the keyboard; the back button returns to the menu,
 /// and the photos picked are delivered when the panel closes. Elsewhere it opens the system picker.
 /// `onPickItems` hands over the picker's own items instead, for a host that keeps the photos' files.
+/// With `confirms`, the panel has an Attach button that delivers them, and every other way out of it
+/// drops them.
 public struct PromptInputPhotosButton: View {
   let title: String
   let systemImage: String
   let customImage: Image?
   let maxSelectionCount: Int
+  let confirms: Bool
   private let pick: PromptInputPhotosPick
 
   @Environment(\.promptInputAddMenuActions) private var menuActions
@@ -25,12 +28,14 @@ public struct PromptInputPhotosButton: View {
     _ title: String = "Photos",
     systemImage: String = "photo.on.rectangle",
     maxSelectionCount: Int = 10,
+    confirms: Bool = false,
     onPick: @escaping ([PlatformImage]) -> Void
   ) {
     self.title = title
     self.systemImage = systemImage
     self.customImage = nil
     self.maxSelectionCount = maxSelectionCount
+    self.confirms = confirms
     self.pick = .images(onPick)
   }
 
@@ -38,12 +43,14 @@ public struct PromptInputPhotosButton: View {
     _ title: String = "Photos",
     image: Image,
     maxSelectionCount: Int = 10,
+    confirms: Bool = false,
     onPick: @escaping ([PlatformImage]) -> Void
   ) {
     self.title = title
     self.systemImage = "photo.on.rectangle"
     self.customImage = image
     self.maxSelectionCount = maxSelectionCount
+    self.confirms = confirms
     self.pick = .images(onPick)
   }
 
@@ -52,12 +59,14 @@ public struct PromptInputPhotosButton: View {
     _ title: String = "Photos",
     systemImage: String = "photo.on.rectangle",
     maxSelectionCount: Int = 10,
+    confirms: Bool = false,
     onPickItems: @escaping ([PhotosPickerItem]) -> Void
   ) {
     self.title = title
     self.systemImage = systemImage
     self.customImage = nil
     self.maxSelectionCount = maxSelectionCount
+    self.confirms = confirms
     self.pick = .items(onPickItems)
   }
   #endif
@@ -80,7 +89,7 @@ public struct PromptInputPhotosButton: View {
     #else
     if let menuActions {
       Button {
-        menuActions.showPhotos(.init(maxSelectionCount: maxSelectionCount, pick: pick))
+        menuActions.showPhotos(.init(maxSelectionCount: maxSelectionCount, confirms: confirms, pick: pick))
       } label: {
         label
       }
@@ -126,6 +135,7 @@ public struct PromptInputPhotosButton: View {
 
 struct PromptInputPhotosRequest {
   var maxSelectionCount: Int
+  var confirms: Bool
   var pick: PromptInputPhotosPick
 }
 
@@ -330,6 +340,8 @@ private struct PromptInputAddMenuOverlay: View {
       if page == .menu { close(.dissolve) }
     })
     .environment(\.promptInputAddMenuActions, PromptInputAddMenuActions(showPhotos: showPhotos))
+    // Any larger, a title no longer fits beside its symbol.
+    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     .padding(Metrics.padding)
     .frame(width: width)
     .glassEffect(.regular, in: .rect(cornerRadius: Metrics.cornerRadius))
@@ -352,7 +364,8 @@ private struct PromptInputAddMenuOverlay: View {
       selection: $photoSelection,
       maxSelectionCount: request.maxSelectionCount,
       encoding: request.pick.encoding,
-      onBack: backToMenu
+      onBack: backToMenu,
+      onAttach: request.confirms ? { deliverPhotos(); close(.dissolve) } : nil
     )
     .frame(width: size.width - inset * 2, height: height)
     .position(x: size.width / 2, y: size.height - inset - height / 2)
@@ -366,10 +379,14 @@ private struct PromptInputAddMenuOverlay: View {
   }
 
   private func backToMenu() {
-    deliverPhotos()
+    leavePhotos()
     withAnimation(.spring(duration: 0.4, bounce: 0.15)) {
       page = .menu
     }
+  }
+
+  private func leavePhotos() {
+    if photosRequest?.confirms == true { photoSelection = [] } else { deliverPhotos() }
   }
 
   private func deliverPhotos() {
@@ -383,7 +400,7 @@ private struct PromptInputAddMenuOverlay: View {
   private func close(_ style: Exit) {
     guard isClosing == false else { return }
     isClosing = true
-    if page == .photos { deliverPhotos() }
+    if page == .photos { leavePhotos() }
     exit = style
     withAnimation(.smooth(duration: style == .collapse ? 0.3 : 0.35)) {
       isShown = false
@@ -393,12 +410,16 @@ private struct PromptInputAddMenuOverlay: View {
   }
 }
 
-/// The system's photo grid, inline in a panel with a back button to the menu.
+/// The system's photo grid, inline in a panel with a back button to the menu, and one that attaches
+/// what is picked when the host asked for it.
 private struct PromptInputPhotosPanel: View {
   @Binding var selection: [PhotosPickerItem]
   let maxSelectionCount: Int
   let encoding: PhotosPickerItem.EncodingDisambiguationPolicy
   let onBack: () -> Void
+  let onAttach: (() -> Void)?
+
+  @Environment(\.chatTheme) private var chatTheme
 
   var body: some View {
     PhotosPicker(
@@ -413,22 +434,49 @@ private struct PromptInputPhotosPanel: View {
     .photosPickerStyle(.inline)
     .photosPickerDisabledCapabilities(.selectionActions)
     .photosPickerAccessoryVisibility(.hidden, edges: .all)
-    .overlay(alignment: .bottomLeading) {
-      Button(action: onBack) {
-        Image(systemName: "chevron.left")
-          .font(.system(size: 17, weight: .semibold))
-          .foregroundStyle(.primary)
-          .frame(width: 44, height: 44)
-          .contentShape(.circle)
+    .overlay(alignment: .bottom) {
+      HStack {
+        Button(action: onBack) {
+          Image(systemName: "chevron.left")
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(.primary)
+            .frame(width: 44, height: 44)
+            .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel("Back")
+        Spacer()
+        if let onAttach { attachButton(onAttach) }
       }
-      .buttonStyle(.plain)
-      .glassEffect(.regular.interactive(), in: .circle)
       .padding(14)
-      .accessibilityLabel("Back")
+      .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
     .background(Color(uiColor: .systemBackground))
     .clipShape(ConcentricRectangle(corners: .concentric(minimum: 28), isUniform: true))
     .shadow(color: .black.opacity(0.15), radius: 24, y: -2)
+  }
+
+  /// "Attach", then "Attach 3", in the send button's colors.
+  private func attachButton(_ attach: @escaping () -> Void) -> some View {
+    let isEnabled = selection.isEmpty == false
+    let colors = chatTheme.composer.sendButton
+    return Button(action: attach) {
+      Text(isEnabled ? "Attach \(selection.count)" : "Attach")
+        .font(.body.weight(.semibold))
+        .monospacedDigit()
+        .contentTransition(.numericText(value: Double(selection.count)))
+        .lineLimit(1)
+        .foregroundStyle(isEnabled ? AnyShapeStyle(colors?.foreground ?? Color(uiColor: .systemBackground)) : AnyShapeStyle(.secondary))
+        .padding(.horizontal, 20)
+        .frame(minHeight: 44)
+        .contentShape(.capsule)
+    }
+    .buttonStyle(.plain)
+    .glassEffect(isEnabled ? .regular.tint(colors?.background ?? Color(uiColor: .label)).interactive() : .regular, in: .capsule)
+    .disabled(isEnabled == false)
+    .animation(.snappy(duration: 0.2), value: selection.count)
+    .accessibilityLabel(isEnabled ? "Attach \(selection.count) \(selection.count == 1 ? "photo" : "photos")" : "Attach")
   }
 }
 
