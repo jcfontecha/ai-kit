@@ -15,10 +15,7 @@ public struct UserBubble: View {
     self.messageID = messageID
   }
 
-  private var bubbleBackground: Color {
-    if let themed = chatTheme.message.userBubble?.background { return themed }
-    return Color.secondary.opacity(colorScheme == .dark ? 0.24 : 0.12)
-  }
+  private var bubbleBackground: Color { chatTheme.message.bubbleColor(in: colorScheme) }
 
   public var body: some View {
     let bubble = chatTheme.message.userBubble ?? .init()

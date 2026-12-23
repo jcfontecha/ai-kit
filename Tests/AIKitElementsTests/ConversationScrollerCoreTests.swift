@@ -230,6 +230,21 @@ private func anchoredCore() -> ConversationScrollerCore {
   #expect(core.spacerHeight == 548)
 }
 
+@Test func sent_withoutAnchoringGoesToTheEnd() {
+  var core = coreAtEnd()
+  _ = core.handleContentChange(rows: [row("u1"), row("a1")], rowGap: 12, bottomContentPadding: 0)
+  let sent = [row("u1"), row("a1"), ConversationScrollRow(id: "u2", isAnchor: false, isSent: true)]
+  // At the end already, the size-change anchor follows natively.
+  #expect(core.handleContentChange(rows: sent, rowGap: 12, bottomContentPadding: 0) == nil)
+  #expect(core.mode == .followingBottom)
+  // A reply that arrives leaves a reader further up where they are; their own message doesn't.
+  core.mode = .freeScrolling
+  let answered = sent + [row("a2")]
+  #expect(core.handleContentChange(rows: answered, rowGap: 12, bottomContentPadding: 0) == nil)
+  let again = answered + [ConversationScrollRow(id: "u3", isAnchor: false, isSent: true)]
+  #expect(core.handleContentChange(rows: again, rowGap: 12, bottomContentPadding: 0) == .toEnd(animated: true))
+}
+
 @Test func anchor_estimateAccountsForBottomContentPaddingAndTopInset() {
   var core = ConversationScrollerCore()
   _ = core.handleAppear(rows: [row("a1")])

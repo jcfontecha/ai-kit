@@ -95,6 +95,15 @@ public struct ChatTheme: Sendable {
 
   /// How a picture sent with a message shows, in the composer and above the message.
   public struct PictureTheme: Sendable {
+    /// How the pictures of a sent message stand together.
+    public enum Arrangement: Sendable {
+      /// Side by side in one row, `height` tall, which scrolls from four on.
+      case row
+      /// One block against the message's edge, 224 points wide at most: a single picture near its own shape, two to six
+      /// as squares, and the first six of more with how many are left. A tap opens them full screen.
+      case group
+    }
+
     public var height: CGFloat
     public var cornerRadius: CGFloat
     /// Whether a picture keeps its own shape at this height, between 9:16 and 16:9 (`true`), or fills a
@@ -102,12 +111,17 @@ public struct ChatTheme: Sendable {
     public var keepsShape: Bool
     /// Whether a sent picture that is only a web address is fetched and drawn, rather than shown as an icon.
     public var loadsLinks: Bool
+    /// How they stand above a sent message. The composer keeps its row.
+    public var arrangement: Arrangement
 
-    public init(height: CGFloat = 52, cornerRadius: CGFloat = 10, keepsShape: Bool = false, loadsLinks: Bool = false) {
+    public init(
+      height: CGFloat = 52, cornerRadius: CGFloat = 10, keepsShape: Bool = false, loadsLinks: Bool = false, arrangement: Arrangement = .row
+    ) {
       self.height = height
       self.cornerRadius = cornerRadius
       self.keepsShape = keepsShape
       self.loadsLinks = loadsLinks
+      self.arrangement = arrangement
     }
   }
 
@@ -184,6 +198,11 @@ public struct ChatTheme: Sendable {
     public init(userBubble: BubbleTheme? = nil, pictures: PictureTheme = .init()) {
       self.userBubble = userBubble
       self.pictures = pictures
+    }
+
+    /// What a bubble is drawn in, and a picture's place until the picture is there.
+    func bubbleColor(in scheme: ColorScheme) -> Color {
+      userBubble?.background ?? Color.secondary.opacity(scheme == .dark ? 0.24 : 0.12)
     }
   }
 

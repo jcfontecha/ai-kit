@@ -61,11 +61,12 @@ enum ConversationScrollCommand: Equatable {
   case preserveRowOffset(id: String)
 }
 
-// One transcript row as the core sees it: a stable id and whether it anchors
-// (a user turn, when anchoring is enabled).
+// One transcript row as the core sees it: a stable id, whether it anchors
+// (a user turn, when anchoring is enabled), and whether it is a user turn.
 struct ConversationScrollRow: Equatable {
   var id: String
   var isAnchor: Bool
+  var isSent = false
 }
 
 struct ConversationScrollerCore {
@@ -231,6 +232,10 @@ struct ConversationScrollerCore {
           return nil
         }
         return beginAnchor(to: anchor.id, rowGap: rowGap, bottomContentPadding: bottomContentPadding)
+      }
+      // A turn that doesn't anchor takes a reader who was further up to the end.
+      if mode != .followingBottom, appended.contains(where: \.isSent) {
+        return scrollToEndRequested()
       }
     }
 

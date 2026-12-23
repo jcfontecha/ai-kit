@@ -65,7 +65,7 @@ public struct Conversation<MessageView: View>: View {
     let displayMessages = displayMessages
     let visibleMessages = Array(displayMessages.suffix(min(scroller.visibleCount, displayMessages.count)))
     let rows = visibleMessages.map { message in
-      ConversationScrollRow(id: message.id, isAnchor: anchorsNewUserMessagesToTop && message.role == .user)
+      ConversationScrollRow(id: message.id, isAnchor: anchorsNewUserMessagesToTop && message.role == .user, isSent: message.role == .user)
     }
 
     #if os(iOS)
@@ -360,11 +360,16 @@ public struct Conversation<MessageView: View>: View {
       case .user:
         HStack(alignment: .top) {
           Spacer(minLength: 24)
-          VStack(alignment: .trailing, spacing: 8) {
+          VStack(alignment: .trailing, spacing: pictures.arrangement == .group ? 6 : 8) {
             if userAttachments(message).isEmpty == false {
-              FileAttachmentPreviewRow(
-                attachments: userAttachments(message), size: pictures.height, cornerRadius: pictures.cornerRadius,
-                alignment: .trailing, keepsShape: pictures.keepsShape, loadsLinks: pictures.loadsLinks)
+              switch pictures.arrangement {
+              case .row:
+                FileAttachmentPreviewRow(
+                  attachments: userAttachments(message), size: pictures.height, cornerRadius: pictures.cornerRadius,
+                  alignment: .trailing, keepsShape: pictures.keepsShape, loadsLinks: pictures.loadsLinks)
+              case .group:
+                SentPictures(attachments: userAttachments(message), loadsLinks: pictures.loadsLinks)
+              }
             }
             ForEach(Array((userMessageQuotes?(message) ?? []).enumerated()), id: \.offset) { _, quote in
               UserMessageQuoteCard(quote: quote)

@@ -94,6 +94,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ChatTheme.BubbleTheme.cornerRadius` and `padding`, and `ChatTheme.MessageTheme.pictures`: how a sent message's
   bubble and pictures are shaped. A picture can keep its own shape (`keepsShape`) instead of filling a square, and one
   that is only a web address can be fetched and drawn (`loadsLinks`) instead of showing as an icon.
+- `ChatTheme.PictureTheme.arrangement`: `.group` stands a sent message's pictures in one block against its edge, as
+  squares cropped to the middle, with how many are left over the sixth. A tap opens them full screen. The default,
+  `.row`, is the row as it was. `conversationPictures(_:)` says which stand for a
+  clip, with its length, and which are cropped from their top.
 - `conversationAnchorsNewUserMessagesToTop(_:peek:)`: how much of the conversation stays in view above a message just
   sent. 64 points, as it was, unless given.
 - `conversationSoftensTopEdge(_:)`: gives an iPhone or iPad conversation the system's soft scroll edge at its top.
@@ -105,6 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `Conversation`: where sent messages aren't scrolled to the top
+  (`conversationAnchorsNewUserMessagesToTop(false)`), sending one takes a reader who was further up to the end.
 - `ApprovalBanner` is one flat card in the transcript's own colors. It no longer has yellow-tinted glass and a
   warning triangle, which macOS turned gray in a window behind another. `title` is optional, and a tool waiting
   for approval shows only what will run.
