@@ -1,0 +1,180 @@
+import AIKit
+import QuickLook
+import SwiftUI
+
+/// The pictures of a sent message as one block (`ChatTheme.PictureTheme.Arrangement.group`).
+struct SentPictures: View {
+  let attachments: [ChatFilePart]
+  let loadsLinks: Bool
+
+  @Environment(\.conversationPicture) private var facts
+  @State private var opened: URL?
+  @State private var files: [URL] = []
+
+  var body: some View {
+    let layout = SentPicturesLayout(count: attachments.count, aspect: attachments.first.flatMap(AttachmentThumbnail.aspect))
+    ZStack(alignment: .topLeading) {
+      ForEach(Array(zip(attachments, layout.places).enumerated()), id: \.offset) { index, item in
+        let (attachment, place) = item
+        Button { open(index) } label: {
+          SentPicture(
+            attachment: attachment, size: place.size, facts: facts(attachment),
+            more: index == layout.places.count - 1 ? attachments.count - layout.places.count : 0, loadsLinks: loadsLinks)
+          .clipShape(layout.shape(of: place))
+          .contentShape(layout.shape(of: place))
+        }
+        .buttonStyle(.plain)
+        .offset(x: place.minX, y: place.minY)
+      }
+    }
+    .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(label)
+    .accessibilityAddTraits([.isImage, .isButton])
+    .accessibilityAction { open(0) }
+    .quickLookPreview($opened, in: files)
+  }
+
+  /// "3 photos", "2 photos and 1 clip".
+  private var label: String {
+    let clips = attachments.count { facts($0).clipLength != nil }, photos = attachments.count - clips
+    return [(photos, "photo"), (clips, "clip")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }.joined(separator: " and ")
+  }
+
+  private func open(_ index: Int) {
+    let all = attachments.enumerated().map { index, attachment in file(of: attachment, index) }
+    files = all.compactMap(\.self)
+    opened = all[index]
+  }
+
+  /// One that isn't on the device can't be opened.
+  private func file(of attachment: ChatFilePart, _ index: Int) -> URL? {
+    if case .url(let url) = attachment.data { return url.isFileURL ? url : nil }
+    let data = attachmentDataForThumbnail(attachment: attachment)
+    let file = URL.temporaryDirectory.appending(path: "Sent-\(index + 1)-\(attachment.filename ?? "photo.jpg")")
+    return (try? data?.write(to: file)) == nil ? nil : file
+  }
+}
+
+/// Where each picture of the block stands. Gaps are 4 points, and it is 224 wide at most.
+struct SentPicturesLayout: Equatable {
+  static let most = 6
+  private static let gap: CGFloat = 4, small: CGFloat = 72, medium: CGFloat = 110, large: CGFloat = 148
+
+  let places: [CGRect]
+  let size: CGSize
+
+  /// - Parameter aspect: Width over height of the first picture, for one that is alone.
+  init(count: Int, aspect: CGFloat?) {
+    let small = Self.small, medium = Self.medium, large = Self.large, gap = Self.gap
+    func row(_ count: Int, _ side: CGFloat, top: CGFloat) -> [CGRect] {
+      (0..<count).map { CGRect(x: CGFloat($0) * (side + gap), y: top, width: side, height: side) }
+    }
+    places = switch count {
+    case ...0: []
+    case 1:
+      {
+        let shape = min(max(aspect ?? 1, 4 / 5), 5 / 4)
+        return [CGRect(x: 0, y: 0, width: (shape < 1 ? large * shape : large).rounded(), height: (shape > 1 ? large / shape : large).rounded())]
+      }()
+    case 2: row(2, medium, top: 0)
+    case 3: row(1, large, top: 0) + [0, small + gap].map { CGRect(x: large + gap, y: $0, width: small, height: small) }
+    case 4: row(2, small, top: 0) + row(2, small, top: small + gap)
+    case 5: row(2, medium, top: 0) + row(3, small, top: medium + gap)
+    default: row(3, small, top: 0) + row(3, small, top: small + gap)
+    }
+    size = places.reduce(CGRect.zero) { $0.union($1) }.size
+  }
+
+  /// Round at the block's own corners, and nearly square inside it.
+  func shape(of place: CGRect) -> UnevenRoundedRectangle {
+    func radius(_ isAtX: Bool, _ isAtY: Bool) -> CGFloat { isAtX && isAtY ? 20 : 5 }
+    let isLeft = place.minX == 0, isRight = place.maxX == size.width, isTop = place.minY == 0, isBottom = place.maxY == size.height
+    return UnevenRoundedRectangle(
+      topLeadingRadius: radius(isLeft, isTop), bottomLeadingRadius: radius(isLeft, isBottom),
+      bottomTrailingRadius: radius(isRight, isBottom), topTrailingRadius: radius(isRight, isTop), style: .continuous)
+  }
+}
+
+/// One picture of the block, cropped to its place, which is there before it is.
+private struct SentPicture: View {
+  let attachment: ChatFilePart
+  let size: CGSize
+  let facts: ConversationPicture
+  let more: Int
+  let loadsLinks: Bool
+
+  @Environment(\.chatTheme) private var theme
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.displayScale) private var displayScale
+  @State private var picture: CGImage?
+  @State private var isMissing = false
+
+  var body: some View {
+    theme.message.bubbleColor(in: scheme)
+      .overlay(alignment: facts.isFromTop ? .top : .center) {
+        if let picture {
+          Image(decorative: picture, scale: displayScale).resizable().scaledToFill().transition(.opacity)
+        } else if isMissing {
+          Image(systemName: isPicture ? "photo" : "paperclip").font(.system(size: 20, weight: .medium)).foregroundStyle(.secondary)
+        }
+      }
+      .overlay(alignment: .bottomTrailing) {
+        if let length = facts.clipLength, more == 0 {
+          Text(Duration.seconds(length), format: .time(pattern: .minuteSecond))
+            .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.5), radius: 2)
+            .padding(.trailing, 9)
+            .padding(.bottom, 8)
+        }
+      }
+      .overlay {
+        if more > 0 {
+          Color.black.opacity(0.45)
+            .overlay { Text("+\(more)").font(.system(size: 20, weight: .semibold)).foregroundStyle(.white) }
+        }
+      }
+      .frame(width: size.width, height: size.height)
+      .task(id: attachment.data) {
+        // A tall or wide one fills its place by its shorter side.
+        let side = Int((max(size.width, size.height) * 16 / 9 * displayScale).rounded(.up))
+        let read = isPicture ? await AttachmentThumbnail.load(attachment, maxPixelSize: side, loadsLinks: loadsLinks) : nil
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.2)) { (picture, isMissing) = (read, read == nil) }
+      }
+  }
+
+  private var isPicture: Bool { attachment.mediaType?.hasPrefix("image/") == true }
+}
+
+/// What the app knows of a sent picture, for the `.group` arrangement (`conversationPictures(_:)`).
+public struct ConversationPicture: Sendable {
+  /// How long the clip is, in seconds, that the picture stands for. It is shown over it.
+  public var clipLength: Double?
+  /// Whether what doesn't fit is cut from its bottom, as for one with a title at its top, rather than evenly.
+  public var isFromTop: Bool
+
+  public init(clipLength: Double? = nil, isFromTop: Bool = false) {
+    self.clipLength = clipLength
+    self.isFromTop = isFromTop
+  }
+}
+
+private struct ConversationPictureKey: EnvironmentKey {
+  static let defaultValue: @Sendable (ChatFilePart) -> ConversationPicture = { _ in .init() }
+}
+
+extension EnvironmentValues {
+  var conversationPicture: @Sendable (ChatFilePart) -> ConversationPicture {
+    get { self[ConversationPictureKey.self] }
+    set { self[ConversationPictureKey.self] = newValue }
+  }
+}
+
+public extension View {
+  /// Says what each picture of a sent message is, in the `.group` arrangement.
+  func conversationPictures(_ facts: @escaping @Sendable (ChatFilePart) -> ConversationPicture) -> some View {
+    environment(\.conversationPicture, facts)
+  }
+}

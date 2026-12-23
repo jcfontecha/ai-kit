@@ -117,26 +117,37 @@ public struct FileAttachmentPreview: View {
       thumbnail = nil
       return
     }
+    thumbnail = await AttachmentThumbnail.load(attachment, maxPixelSize: thumbnailMaxPixelSize, loadsLinks: loadsLinks)
+  }
+}
 
-    if let cached = await AttachmentThumbnailCache.shared.get(thumbnailCacheKey) {
-      thumbnail = cached
-      return
-    }
-
-    let maxPixelSize = thumbnailMaxPixelSize
-    let key = thumbnailCacheKey
-    let loadsLinks = loadsLinks
+/// A small copy of an attached picture, made off the main thread and kept while there is room.
+enum AttachmentThumbnail {
+  static func load(_ attachment: ChatFilePart, maxPixelSize: Int, loadsLinks: Bool) async -> CGImage? {
+    let key = makeAttachmentThumbnailCacheKey(attachment: attachment, maxPixelSize: maxPixelSize)
+    if let cached = await AttachmentThumbnailCache.shared.get(key) { return cached }
     let created = await Task.detached(priority: .utility) { () -> CGImage? in
       var data = attachmentDataForThumbnail(attachment: attachment)
       if data == nil, loadsLinks, case .url(let url) = attachment.data { data = try? await URLSession.shared.data(from: url).0 }
       guard let data else { return nil }
       return makeThumbnailCGImage(from: data, maxPixelSize: maxPixelSize)
     }.value
+    if let created { await AttachmentThumbnailCache.shared.insert(created, for: key) }
+    return created
+  }
 
-    if let created {
-      await AttachmentThumbnailCache.shared.insert(created, for: key)
+  /// Width over height as the picture is shown, from the start of its file. Nil for one that is only a web address.
+  static func aspect(of attachment: ChatFilePart) -> CGFloat? {
+    let source: CGImageSource? = if case .url(let url) = attachment.data {
+      url.isFileURL ? CGImageSourceCreateWithURL(url as CFURL, nil) : nil
+    } else {
+      attachmentDataForThumbnail(attachment: attachment).flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }
     }
-    thumbnail = created
+    guard let source, let facts = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = facts[kCGImagePropertyPixelWidth] as? CGFloat, let height = facts[kCGImagePropertyPixelHeight] as? CGFloat,
+          width > 0, height > 0 else { return nil }
+    let isTurned = (facts[kCGImagePropertyOrientation] as? UInt32).map { $0 >= 5 } ?? false
+    return isTurned ? height / width : width / height
   }
 }
 
@@ -190,7 +201,7 @@ public struct FileAttachmentPreviewRow: View {
   }
 }
 
-private func attachmentDataForThumbnail(attachment: ChatFilePart) -> Data? {
+func attachmentDataForThumbnail(attachment: ChatFilePart) -> Data? {
   switch attachment.data {
   case .data(let data):
     return data
