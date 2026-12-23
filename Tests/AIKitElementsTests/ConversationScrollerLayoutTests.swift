@@ -49,6 +49,17 @@ final class ConversationScrollerLayoutTests: XCTestCase {
     XCTAssertTrue(scroller.isFollowing)
   }
 
+  /// A scroll bar drag reports no phase, so in the frame the reply also grew it can't be told from layout.
+  func testADragInTheFrameTheReplyGrewReleasesFollowOnItsNextMove() async {
+    let scroller = await following()
+    report(scroller, offsetY: 269.5, end: 1093.5)
+    report(scroller, offsetY: 180)
+    await settle()
+    report(scroller, offsetY: 170)
+    await settle()
+    XCTAssertFalse(scroller.isFollowing)
+  }
+
   func testAMissedPinIsPerformedOnce() async {
     let scroller = await following()
     var commands: [ConversationScrollCommand] = []

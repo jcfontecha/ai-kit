@@ -9,7 +9,8 @@ import AIKit
 /// the conversation before `/compact` stays.
 ///
 /// Tool calls made together branch: each result hangs off its own call, and the chain goes on from
-/// one of them. So results are taken from the whole file, by the id of the call they answer.
+/// whichever was written last, past the calls after it. So a step's calls are taken from the whole
+/// file by the message they belong to, and results by the id of the call they answer.
 enum SessionFile {
   static func find(sessionID: String, in projects: URL) -> URL? {
     // Session ids are UUIDs; anything else never names a file.
@@ -32,18 +33,27 @@ enum SessionFile {
   static func messages(from data: Data, stillRunning: Bool = false) throws -> [ChatMessage] {
     var entries: [String: JSONValue] = [:]
     var results: [String: JSONValue] = [:]
+    /// The entries of each assistant message, in the order they were written.
+    var steps: [String: [String]] = [:]
     var leaf: String?
     for line in data.split(separator: 0x0A) {
       guard let entry = try? JSONValue.decode(Data(line)), let uuid = entry["uuid"]?.string else { continue }
       entries[uuid] = entry
-      let type = entry["type"]?.string
-      if type == "user" {
-        for block in entry["message"]?["content"]?.array ?? [] where block["type"]?.string == "tool_result" {
+      switch entry["type"]?.string {
+      case "assistant":
+        guard entry["isSidechain"]?.bool != true else { continue }
+        if let step = entry["message"]?["id"]?.string { steps[step, default: []].append(uuid) }
+        leaf = uuid
+      case "user":
+        let blocks = entry["message"]?["content"]?.array ?? []
+        for block in blocks where block["type"]?.string == "tool_result" {
           if let id = block["tool_use_id"]?.string { results[id] = block }
         }
-      }
-      if type == "user" || type == "assistant", entry["isSidechain"]?.bool != true {
-        leaf = uuid
+        // A result ends no branch of its own: the calls it was made with may come after its call.
+        let isResult = blocks.contains { $0["type"]?.string == "tool_result" }
+        if isResult == false, entry["isSidechain"]?.bool != true { leaf = uuid }
+      default:
+        continue
       }
     }
 
@@ -54,7 +64,35 @@ enum SessionFile {
       chain.append(entry)
       next = entry["parentUuid"]?.string ?? entry["logicalParentUuid"]?.string
     }
-    return conversation(chain.reversed(), results: results, stillRunning: stillRunning)
+    chain.reverse()
+    return conversation(withWholeSteps(chain, steps: steps, entries: entries), results: results, stillRunning: stillRunning)
+  }
+
+  /// The chain with the calls it passed by put back after the last entry of their step.
+  private static func withWholeSteps(
+    _ chain: [JSONValue],
+    steps: [String: [String]],
+    entries: [String: JSONValue]
+  ) -> [JSONValue] {
+    func calls(_ entry: JSONValue) -> [String] {
+      (entry["message"]?["content"]?.array ?? []).filter { $0["type"]?.string == "tool_use" }.compactMap { $0["id"]?.string }
+    }
+    func step(_ entry: JSONValue) -> String? {
+      entry["type"]?.string == "assistant" ? entry["message"]?["id"]?.string : nil
+    }
+    var shown = Set(chain.flatMap(calls))
+    var last: [String: Int] = [:]
+    for (index, entry) in chain.enumerated() { if let step = step(entry) { last[step] = index } }
+    return chain.enumerated().flatMap { index, entry -> [JSONValue] in
+      guard let step = step(entry), last[step] == index else { return [entry] }
+      let passed = (steps[step] ?? []).compactMap { entries[$0] }.filter { missed in
+        let calls = calls(missed)
+        guard calls.isEmpty == false, shown.isDisjoint(with: calls) else { return false }
+        shown.formUnion(calls)
+        return true
+      }
+      return [entry] + passed
+    }
   }
 
   private static func conversation(

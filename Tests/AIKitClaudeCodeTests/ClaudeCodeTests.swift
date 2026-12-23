@@ -244,6 +244,26 @@ final class ClaudeCodeTests: XCTestCase {
     XCTAssertEqual(tools(in: messages).map(\.output), [.string("one"), nil, .string("three")])
   }
 
+  /// The first call's result can be written last: the newest entry, and the next step, hang off that call.
+  func testHistoryKeepsEveryCallWhenTheFirstOneFinishesLast() throws {
+    var lines = [
+      #"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"Look"}}"#,
+      #"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#,
+      #"{"type":"assistant","uuid":"a2","parentUuid":"a1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Read","input":{}}]}}"#,
+      #"{"type":"user","uuid":"r1","parentUuid":"a1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"one"}]}}"#,
+    ]
+    func read(_ lines: [String]) throws -> [ChatToolPart] {
+      tools(in: try SessionFile.messages(from: Data(lines.joined(separator: "\n").utf8), stillRunning: true))
+    }
+    XCTAssertEqual(try read(lines).map(\.toolCallID), ["t1", "t2"])
+    XCTAssertEqual(try read(lines).map(\.state), [.outputAvailable(preliminary: false), .inputAvailable])
+
+    lines.insert(#"{"type":"user","uuid":"r2","parentUuid":"a2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"two"}]}}"#, at: 3)
+    lines.append(#"{"type":"assistant","uuid":"a3","parentUuid":"r1","message":{"id":"m2","role":"assistant","content":[{"type":"tool_use","id":"t3","name":"Read","input":{}}]}}"#)
+    XCTAssertEqual(try read(lines).map(\.toolCallID), ["t1", "t2", "t3"])
+    XCTAssertEqual(try read(lines).map(\.output), [.string("one"), .string("two"), nil])
+  }
+
   func testACallWithNoResultIsRunningWhileClaudeCodeStillIs() throws {
     let lines = [
       #"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"First"}}"#,
