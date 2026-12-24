@@ -855,16 +855,19 @@ public struct PromptInputField: View {
   #if os(macOS)
   /// Return presses the trailing button: send, update the message being edited, move on to the next
   /// question, or attach the quote. Nothing while a reply streams or dictation runs.
-  private func submitFromKeyboard() {
-    guard isDictating == false else { return }
+  /// Returns whether Return did something here. In a composer without a send button it is a new line.
+  private func submitFromKeyboard() -> Bool {
+    guard isDictating == false else { return true }
     switch trailingKind {
     case .stop:
       break
     case .commit:
       if sendEnabled { commitEdit() }
     case .send:
+      guard chatTheme.composer.showsSend || questionRequest != nil || citing != nil else { return false }
       if sendButtonIsEnabled { pressSend() }
     }
+    return true
   }
 
   /// Escape leaves a comment on a quote, then an edit. Returns whether it left one.
