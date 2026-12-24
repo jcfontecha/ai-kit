@@ -1798,11 +1798,11 @@ public extension View {
 
 // MARK: - Layout
 
-private enum PromptInputSlot {
+enum PromptInputSlot {
   case header, field, add, accessories, waveform, trailing, fullScreenToggle
 }
 
-private struct PromptInputSlotKey: LayoutValueKey {
+struct PromptInputSlotKey: LayoutValueKey {
   static let defaultValue: PromptInputSlot = .field
 }
 
@@ -1995,19 +1995,20 @@ struct PromptInputLayout: Layout {
       let fieldWidth = max(0, width - leadingLane - trailingLane)
       let fieldHeight = subview(.field)?.sizeThatFits(.init(width: fieldWidth, height: nil)).height ?? 0
       height = max(metrics.collapsedHeight, fieldHeight + 24)
-      let mid = height / 2
+      // Beside several lines the controls stand at the last one, as they do under them.
+      let rowMid = height - metrics.collapsedHeight / 2
 
-      frames[.field] = CGRect(x: leadingLane, y: mid - fieldHeight / 2, width: fieldWidth, height: fieldHeight)
-      frames[.add] = CGRect(x: metrics.controlInset, y: mid - control / 2, width: control, height: control)
+      frames[.field] = CGRect(x: leadingLane, y: (height - fieldHeight) / 2, width: fieldWidth, height: fieldHeight)
+      frames[.add] = CGRect(x: metrics.controlInset, y: rowMid - control / 2, width: control, height: control)
       frames[.trailing] = CGRect(
         x: width - metrics.controlInset - trailingWidth,
-        y: mid - control / 2,
+        y: rowMid - control / 2,
         width: trailingWidth,
         height: control
       )
       frames[.waveform] = CGRect(
         x: controlLane,
-        y: mid - metrics.waveformHeight / 2,
+        y: rowMid - metrics.waveformHeight / 2,
         width: max(0, width - controlLane - trailingLane),
         height: metrics.waveformHeight
       )
@@ -2015,7 +2016,7 @@ struct PromptInputLayout: Layout {
       let accessoriesX = hasAdd ? metrics.controlInset + control + 2 : metrics.textInset - 6
       frames[.accessories] = CGRect(
         x: accessoriesX,
-        y: mid - metrics.rowHeight / 2,
+        y: rowMid - metrics.rowHeight / 2,
         width: max(0, width - accessoriesX - controlLane),
         height: metrics.rowHeight
       )

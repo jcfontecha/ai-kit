@@ -224,7 +224,7 @@ struct PromptInputAddButton: View {
       #if os(iOS)
       Button(action: present) { icon }
         .buttonStyle(.plain)
-        .background(PromptInputOverlayAnchorView(anchor: anchor))
+        .background(PromptInputOverlayAnchorView(anchor: anchor).accessibilityHidden(true))
         .accessibilityLabel("Add")
       #else
       Menu {

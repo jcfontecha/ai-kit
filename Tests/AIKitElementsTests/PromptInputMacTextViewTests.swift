@@ -164,5 +164,45 @@ final class PromptInputMacTextViewTests: XCTestCase {
     XCTAssertGreaterThan(height(hasHeader: true), row + 40)
     XCTAssertGreaterThan(height(isOneRow: false), row)
   }
+
+  /// Beside several lines, `+` and send stand at the last one.
+  func testControlsStandAtTheLastLineOfOneRow() {
+    let metrics = ChatTheme.ComposerTheme().metrics
+    func place(fieldHeight: CGFloat) -> (height: CGFloat, add: CGRect, send: CGRect, field: CGRect) {
+      var frames: [String: CGRect] = [:]
+      func part(_ slot: PromptInputSlot, _ name: String, height: CGFloat) -> some View {
+        Color.clear.frame(height: height)
+          .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("composer")) } action: { frames[name] = $0 }
+          .layoutValue(key: PromptInputSlotKey.self, value: slot)
+      }
+      let host = NSHostingView(rootView: PromptInputLayout(isExpanded: false, fillsHeight: false, metrics: metrics) {
+        part(.field, "field", height: fieldHeight)
+        part(.add, "add", height: metrics.controlSize)
+        part(.trailing, "send", height: metrics.controlSize)
+      }.coordinateSpace(.named("composer")).frame(width: 400))
+      host.frame.size = host.fittingSize
+      host.layoutSubtreeIfNeeded()
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+      return (host.frame.height, frames["add"] ?? .zero, frames["send"] ?? .zero, frames["field"] ?? .zero)
+    }
+    let one = place(fieldHeight: 17), many = place(fieldHeight: 120)
+    XCTAssertEqual(one.add.midY, one.height / 2, accuracy: 0.5)
+    XCTAssertEqual(many.height, 144)
+    XCTAssertEqual(many.field.midY, 72, accuracy: 0.5)
+    XCTAssertEqual(many.height - many.add.midY, one.height - one.add.midY, accuracy: 0.5)
+    XCTAssertEqual(many.send.midY, many.add.midY, accuracy: 0.5)
+  }
+
+  func testTheCursorTakesTheThemesColor() throws {
+    let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let field = PromptInputField(text: .constant(""), status: .ready, onSend: { _ in }, onStop: {})
+      .chatTheme(ChatTheme(composer: .init(cursorColor: .red)))
+    window.contentView = NSHostingView(rootView: field)
+    window.contentView?.layoutSubtreeIfNeeded()
+    func text(in view: NSView) -> NSTextView? { view as? NSTextView ?? view.subviews.lazy.compactMap(text).first }
+    XCTAssertEqual(try XCTUnwrap(window.contentView.flatMap(text)).insertionPointColor, NSColor(Color.red))
+  }
 }
 #endif
