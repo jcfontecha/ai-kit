@@ -609,8 +609,8 @@ public struct PromptInputField: View {
   }
 
   /// Collapsed is the resting pill: nothing typed, nothing being edited, no question, not focused.
-  /// Attachments leave it resting; the style tucks them behind it. One that opens a larger composer
-  /// never leaves it.
+  /// Attachments leave it resting; the style tucks them behind it. Without a send button it is part of
+  /// a form, and keeps them in view. One that opens a larger composer never leaves it.
   private var isExpanded: Bool {
     guard opens == nil else { return false }
     #if os(macOS)
@@ -619,7 +619,7 @@ public struct PromptInputField: View {
     #else
     return isFocused || isFullScreen || text.isEmpty == false || customHeader.isPresent
       || editing != nil || questionRequest != nil || citing != nil
-      || (attachments.isEmpty == false && surfaceFocusRequest == nil)
+      || (attachments.isEmpty == false && (surfaceFocusRequest == nil || chatTheme.composer.showsSend == false))
     #endif
   }
 
