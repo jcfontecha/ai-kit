@@ -4,24 +4,46 @@ import SwiftUI
 /// One question the agent puts to the user, answered from the composer.
 public struct AskUserQuestion: Identifiable, Hashable, Sendable {
   public struct Option: Hashable, Sendable {
+    /// What an answer names the option by. Its label, unless two can have the same.
+    public var id: String
     public var label: String
     public var description: String?
     /// Shown under the option in a monospaced block, such as a code sample or a layout sketch.
     public var preview: String?
-    /// A picture of the answer, shown before its words.
+    /// A picture of the answer, shown before its words. When every option has one, they are large, side by side and with
+    /// their words under them, and holding one shows all of it.
     public var picture: URL?
+    /// A few characters in the corner of a large picture, such as how long a clip is.
+    public var pictureBadge: String?
+    /// What VoiceOver says the picture is, such as "clip, 12 seconds".
+    public var pictureLabel: String?
+    /// Where the picture is from, which opens from the large one.
+    public var link: URL?
 
-    public init(_ label: String, description: String? = nil, preview: String? = nil, picture: URL? = nil) {
+    public init(
+      _ label: String,
+      id: String? = nil,
+      description: String? = nil,
+      preview: String? = nil,
+      picture: URL? = nil,
+      pictureBadge: String? = nil,
+      pictureLabel: String? = nil,
+      link: URL? = nil
+    ) {
+      self.id = id ?? label
       self.label = label
       self.description = description
       self.preview = preview
       self.picture = picture
+      self.pictureBadge = pictureBadge
+      self.pictureLabel = pictureLabel
+      self.link = link
     }
   }
 
   public enum Answer: Hashable, Sendable {
-    /// The labels of the options picked, in the order they were picked. Empty when a multi-select
-    /// question is left with nothing checked.
+    /// The options picked, by id, which is the label of one that wasn't given any, in the order they were picked. Empty
+    /// when a multi-select question is left with nothing checked.
     case options([String])
     /// What the user typed instead of picking an option.
     case text(String)
@@ -113,7 +135,7 @@ extension EnvironmentValues {
 /// Where the user is in a request and what they've answered so far.
 struct PromptInputQuestionSession: Equatable {
   struct Draft: Equatable {
-    var selectedLabels: [String] = []
+    var selectedIDs: [String] = []
     var customAnswer: String = ""
   }
 
@@ -132,10 +154,10 @@ struct PromptInputQuestionSession: Equatable {
   }
 
   /// A typed answer stands in for the options, so none of them show as picked while there is one.
-  func isSelected(_ label: String, in question: AskUserQuestion) -> Bool {
+  func isSelected(_ id: String, in question: AskUserQuestion) -> Bool {
     let draft = draft(for: question)
     if question.allowsCustomAnswer, draft.customAnswer.isBlank == false { return false }
-    return draft.selectedLabels.contains(label)
+    return draft.selectedIDs.contains(id)
   }
 
   /// The answer to send for one question, or nil while it still needs one. Checking nothing on a
@@ -144,8 +166,8 @@ struct PromptInputQuestionSession: Equatable {
     if question.allowsCustomAnswer, let custom = draft?.customAnswer.trimmed, custom.isEmpty == false {
       return .text(custom)
     }
-    let offered = Set(question.options.map(\.label))
-    let selected = (draft?.selectedLabels ?? []).filter(offered.contains)
+    let offered = Set(question.options.map(\.id))
+    let selected = (draft?.selectedIDs ?? []).filter(offered.contains)
     if question.multiSelect { return .options(selected) }
     return selected.first.map { .options([$0]) }
   }
@@ -162,18 +184,18 @@ struct PromptInputQuestionSession: Equatable {
 
   /// Picks or unpicks an option. Picking clears the typed answer; whatever was typed is returned
   /// so it can be kept somewhere instead of lost.
-  mutating func toggle(_ label: String, in question: AskUserQuestion) -> String? {
+  mutating func toggle(_ id: String, in question: AskUserQuestion) -> String? {
     var draft = draft(for: question)
     let displaced = question.allowsCustomAnswer ? draft.customAnswer.trimmed : ""
     draft.customAnswer = ""
     if question.multiSelect {
-      if let existing = draft.selectedLabels.firstIndex(of: label) {
-        draft.selectedLabels.remove(at: existing)
+      if let existing = draft.selectedIDs.firstIndex(of: id) {
+        draft.selectedIDs.remove(at: existing)
       } else {
-        draft.selectedLabels.append(label)
+        draft.selectedIDs.append(id)
       }
     } else {
-      draft.selectedLabels = [label]
+      draft.selectedIDs = [id]
     }
     drafts[question.id] = draft
     return displaced.isEmpty ? nil : displaced
@@ -184,7 +206,7 @@ struct PromptInputQuestionSession: Equatable {
     guard question.allowsCustomAnswer else { return }
     var draft = draft(for: question)
     draft.customAnswer = text
-    if text.isBlank == false { draft.selectedLabels = [] }
+    if text.isBlank == false { draft.selectedIDs = [] }
     drafts[question.id] = draft
   }
 }
@@ -207,7 +229,10 @@ struct PromptInputQuestionPanel: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.chatTheme) private var chatTheme
   @Namespace private var selectionNamespace
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @State private var bodyHeight: CGFloat = 0
+  /// The questions none of whose pictures could be shown.
+  @State private var withoutPictures: Set<AskUserQuestion.ID> = []
 
   /// Past this the question and its options scroll inside the composer.
   private let maxBodyHeight: CGFloat = 340
@@ -237,8 +262,8 @@ struct PromptInputQuestionPanel: View {
         .scrollBounceBehavior(.basedOnSize)
         .scrollIndicators(bodyHeight > maxBodyHeight ? .automatic : .hidden)
         .frame(height: min(bodyHeight, maxBodyHeight))
-        // Wider than the text column, so a picked option's highlight reaches past its indicator.
-        .padding(.horizontal, -optionInset)
+        // Out to the composer's edges, which a row of pictures scrolls to.
+        .padding(.horizontal, -textInset)
         .transition(.opacity.combined(with: .blurred))
       }
     }
@@ -257,6 +282,8 @@ struct PromptInputQuestionPanel: View {
       removal: .offset(x: -drift).combined(with: .opacity).combined(with: .blurred).combined(with: .yieldsHeight)
     )
   }
+
+  private var textInset: CGFloat { chatTheme.composer.metrics.textInset }
 
   private var isPlain: Bool { chatTheme.composer.questionStyle == .plain }
 
@@ -345,23 +372,37 @@ struct PromptInputQuestionPanel: View {
           .foregroundStyle(.primary)
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, optionInset)
+          .padding(.horizontal, textInset)
       }
 
-      VStack(spacing: 2) {
-        ForEach(question.options, id: \.label) { option in
-          optionRow(option)
+      // Large words have more room in the list, beside a small picture.
+      if question.isAnsweredWithPictures, dynamicTypeSize.isAccessibilitySize == false, withoutPictures.contains(question.id) == false {
+        PromptInputQuestionPictures(
+          question: question,
+          picked: session.draft(for: question).selectedIDs,
+          inset: textInset,
+          onSelect: { onSelect(question, $0.id) },
+          onNoPictures: { withoutPictures.insert(question.id) }
+        )
+      } else {
+        VStack(spacing: 2) {
+          ForEach(question.options, id: \.id) { option in
+            optionRow(option)
+          }
         }
+        // Wider than the text column, so a picked option's highlight reaches past its indicator.
+        .padding(.horizontal, textInset - optionInset)
       }
     }
   }
 
   private func optionRow(_ option: AskUserQuestion.Option) -> some View {
-    let isSelected = session.isSelected(option.label, in: question)
+    let isSelected = session.isSelected(option.id, in: question)
+    let picture = withoutPictures.contains(question.id) ? nil : option.picture
     return Button {
-      onSelect(question, option.label)
+      onSelect(question, option.id)
     } label: {
-      HStack(alignment: option.picture == nil ? .firstTextBaseline : .center, spacing: option.picture == nil ? 10 : 12) {
+      HStack(alignment: picture == nil ? .firstTextBaseline : .center, spacing: picture == nil ? 10 : 12) {
         if isPlain == false || question.multiSelect {
           Image(systemName: indicatorSymbol(isSelected: isSelected))
             .font(.body)
@@ -369,7 +410,7 @@ struct PromptInputQuestionPanel: View {
             .contentTransition(.symbolEffect(.replace.downUp))
             .frame(width: 20)
         }
-        if let picture = option.picture {
+        if let picture {
           AsyncImage(url: picture) { $0.resizable().scaledToFill() } placeholder: { Color.primary.opacity(0.06) }
             .frame(width: 56, height: 56)
             .clipShape(.rect(cornerRadius: 12, style: .continuous))
@@ -398,7 +439,7 @@ struct PromptInputQuestionPanel: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .padding(.vertical, option.picture == nil ? 9 : 4)
+      .padding(.vertical, picture == nil ? 9 : 4)
       .padding(.horizontal, optionInset)
       .background {
         if isSelected {
