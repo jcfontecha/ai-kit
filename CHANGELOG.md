@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   send" above a surface the app draws around a bare `PromptInputField`.
 - `TranscriptionModel.prepare()` fetches a language ahead of time. The composer asks for it once the microphone is allowed.
 
+- `PromptInputPhotosButton(matching:onPickItems:)`: the photo panel can offer clips too. The items it hands over carry the
+  photo library's names for them (`itemIdentifier`).
 - `PromptInputPhotosButton(confirms: true)`: the photo panel has an Attach button that says how many photos are
   picked. Only that attaches them; Back, or a tap outside the panel, leaves the message as it was.
 - `ChatTransport.addToolApprovalResponse(_:)` and `addToolOutput(_:)`: a transport gets the
