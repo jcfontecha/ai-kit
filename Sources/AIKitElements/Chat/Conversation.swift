@@ -26,6 +26,7 @@ public struct Conversation<MessageView: View>: View {
   @Environment(\.conversationShowsScrollButton) private var showsScrollButton
   @Environment(\.conversationAnchorsNewUserMessagesToTop) private var anchorsNewUserMessagesToTop
   @Environment(\.conversationScrollsToSentMessages) private var scrollsToSentMessages
+  @Environment(\.conversationShowsRepliesFromTheirStart) private var showsRepliesFromTheirStart
   @Environment(\.conversationPreviousItemPeek) private var previousItemPeek
   @Environment(\.conversationDebugOverlayEnabled) private var debugOverlayEnabled
   @Environment(\.conversationTopOverlayHeight) private var topOverlayHeight
@@ -67,7 +68,9 @@ public struct Conversation<MessageView: View>: View {
     let visibleMessages = Array(displayMessages.suffix(min(scroller.visibleCount, displayMessages.count)))
     let rows = visibleMessages.map { message in
       let isSent = message.role == .user
-      return ConversationScrollRow(id: message.id, isAnchor: anchorsNewUserMessagesToTop && isSent, takesToEnd: scrollsToSentMessages && isSent)
+      return ConversationScrollRow(
+        id: message.id, isAnchor: anchorsNewUserMessagesToTop && isSent, takesToEnd: scrollsToSentMessages && isSent,
+        replyStart: message.id == displayMessages.last?.id ? replyStart(of: message) : nil)
     }
 
     #if os(iOS)
@@ -275,6 +278,10 @@ public struct Conversation<MessageView: View>: View {
       isRunning: status == .submitted || status == .streaming)
   }
 
+  private func replyStart(of message: ChatMessage) -> String? {
+    showsRepliesFromTheirStart && message.role == .assistant ? ReplyStart.part(in: message.parts) : nil
+  }
+
   private func row(_ message: ChatMessage, turn: TurnWork?) -> some View {
     Group {
       if turn != nil, message.id == TurnWork.rowID {
@@ -284,6 +291,7 @@ public struct Conversation<MessageView: View>: View {
       }
     }
     .environment(\.turnWork, turn)
+    .modifier(ReplyStartReader(part: replyStart(of: message), scroller: scroller, messageID: message.id))
     // The header holds still as its lines open below it, on iPhone too.
     .transformEnvironment(\.conversationWillResizeRow) { if turn != nil { $0 = .init(scroller: scroller) } }
   }

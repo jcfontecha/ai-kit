@@ -1,4 +1,5 @@
 import CoreGraphics
+import AIKit
 import Testing
 
 @testable import AIKitElements
@@ -865,4 +866,61 @@ private func syncCoreAtEnd() -> ConversationScrollerCore {
   _ = core.handleGeometryChange(geometry(offsetY: 400, contentHeight: 1300), totalDisplayCount: 10)
   core.rowResizeSettled()
   #expect(core.mode == .freeScrolling)
+}
+
+// MARK: - Replies read from their start
+
+/// 1000 of content in a 200pt viewport, whose last reply begins at 700: its end rests at 800, its first line at 688.
+private func readingCore(offsetY: CGFloat, start: CGFloat? = 700) -> ConversationScrollerCore {
+  var core = ConversationScrollerCore(usesSynchronousLayout: true)
+  _ = core.handleAppear(rows: [row("u1"), row("a1")])
+  core.endMarkerContentMaxY = 1000
+  core.geometry = geometry(offsetY: offsetY, contentHeight: 1000, containerHeight: 200)
+  core.geometry.replyStartY = start
+  return core
+}
+
+@Test func replyStart_followsTheEndUntilTheFirstLineIsAtTheTop() {
+  // Room for all of it: the end, as without a start.
+  #expect(readingCore(offsetY: 800, start: 830).followOffsetY == 800)
+  #expect(readingCore(offsetY: 800, start: nil).followOffsetY == 800)
+  let core = readingCore(offsetY: 800)
+  #expect(core.followOffsetY == 700 - K.replyStartMargin)
+  #expect(core.holdsReplyStart)
+}
+
+@Test func replyStart_holdsAsTheReplyGrowsAndFollowsWorkBelowIt() {
+  var core = readingCore(offsetY: 688)
+  var next = core.geometry
+  next.contentHeight = 1100
+  core.endMarkerContentMaxY = 1100
+  #expect(core.handleGeometryChange(next, totalDisplayCount: 2, isUserDragging: false) == nil)
+  #expect(core.mode == .followingBottom)
+  next.contentHeight = 1130
+  next.replyStartY = nil
+  core.endMarkerContentMaxY = 1130
+  #expect(core.handleGeometryChange(next, totalDisplayCount: 2, isUserDragging: false) == .toEnd(animated: false))
+  #expect(core.followOffsetY == 930)
+}
+
+@Test func replyStart_leavesAReaderAtTheEndOfTheReply() {
+  var core = readingCore(offsetY: 688)
+  _ = core.scrollToEndRequested()
+  core.geometry.offsetY = 800
+  _ = core.handleScrollPhase(.idle)
+  #expect(core.mode == .freeScrolling)
+  _ = core.handleScrollPhase(.idle)
+  #expect(core.mode == .freeScrolling)
+  core.geometry.offsetY = 690
+  _ = core.handleScrollPhase(.idle)
+  #expect(core.mode == .followingBottom)
+}
+
+@Test func replyStart_isTheFirstWordsAfterTheWork() {
+  func text(_ words: String) -> ChatMessagePart { .text(.init(id: words, text: words, state: .done)) }
+  let work = TurnWork.part(0), slides = ChatMessagePart.data(.init(type: "data-slides", id: "s", data: .null))
+  #expect(ReplyStart.part(in: [work]) == nil)
+  #expect(ReplyStart.part(in: [work, text("Here they are.")]) == "part-1")
+  #expect(ReplyStart.part(in: [work, slides, text(" "), text("One."), slides, text("Two.")]) == "part-3")
+  #expect(ReplyStart.part(in: [text("I'll look."), work]) == nil)
 }

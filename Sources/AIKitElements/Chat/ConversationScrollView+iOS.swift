@@ -309,6 +309,8 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     // and sheet detent scrolling (`chatSheetDefaults()`).
     setContentScrollView(collectionView)
 
+    scroller.replyStartChanged = { [weak self] in self?.reconcileLayoutState(force: true) }
+
     // Touch dataSource lazily so it attaches before any snapshot is applied.
     _ = dataSource
   }
@@ -587,7 +589,8 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
       contentHeight: collectionView.contentSize.height,
       containerHeight: containerHeight,
       topInset: topInset,
-      bottomInset: baseBottomInset
+      bottomInset: baseBottomInset,
+      replyStartY: replyStartY
     )
   }
 
@@ -595,6 +598,13 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     let geometry = currentGeometry()
     scroller.core.geometry = geometry
     scroller.core.endMarkerContentMaxY = geometry.contentHeight
+  }
+
+  private var replyStartY: CGFloat? {
+    guard let last = lastRows.last, let part = last.replyStart, let start = scroller.replyStart,
+      start.messageID == last.id, start.part == part
+    else { return nil }
+    return contentMinY(forRowID: last.id).map { $0 + start.y }
   }
 
   private func contentMinY(forRowID id: String) -> CGFloat? {
@@ -661,7 +671,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
       }
 
       syncCoreGeometryFromCollectionView()
-      let targetY = scroller.core.realEndOffsetY
+      let targetY = scroller.core.mode == .followingBottom ? scroller.core.followOffsetY : scroller.core.realEndOffsetY
       let currentY = collectionView.contentOffset.y
 
       if abs(targetY - currentY) <= ConversationScrollerConstants.positionEpsilon {
@@ -901,7 +911,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     if scroller.core.mode == .followingBottom, !isDragging, !collectionView.isTracking {
       if case .toEnd(let animated) = command, animated, !contentHeightChanged {
         if UIView.inheritedAnimationDuration > 0 {
-          let targetY = scroller.core.realEndOffsetY
+          let targetY = scroller.core.followOffsetY
           if abs(collectionView.contentOffset.y - targetY) > ConversationScrollerConstants.positionEpsilon {
             performProgrammaticUpdate {
               collectionView.contentOffset = CGPoint(x: 0, y: targetY)
@@ -913,7 +923,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
           moveWithComposer()
         }
       } else {
-        let targetY = scroller.core.realEndOffsetY
+        let targetY = scroller.core.followOffsetY
         if abs(collectionView.contentOffset.y - targetY) > ConversationScrollerConstants.positionEpsilon {
           performProgrammaticUpdate {
             CATransaction.begin()
@@ -938,7 +948,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
   /// A scroll of UIKit's own ends early when the keyboard's change comes, and
   /// the messages jump.
   private func moveWithComposer() {
-    let targetY = scroller.core.realEndOffsetY
+    let targetY = scroller.core.followOffsetY
     guard abs(collectionView.contentOffset.y - targetY) > ConversationScrollerConstants.positionEpsilon else { return }
     performProgrammaticUpdate {
       UIView.animate(springDuration: 0.3, bounce: 0, options: .allowUserInteraction) {

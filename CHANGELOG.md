@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quote.
 - `ChatTheme.ComposerTheme.cursorColor`: the color of the Mac's cursor in the text, where the system's stays blue in an app
   with a `tint` of its own.
+- `conversationShowsRepliesFromTheirStart()`: on iPhone and iPad, a reply taller than the conversation is read from its
+  first line. The conversation follows the work and the words until that line is at the top, and stays there.
 - `promptInputOpens(_:)`: a composer that stays one row and stands for a larger one somewhere else, such as in a sheet. A tap
   on its draft opens that one; its microphone and send work in place. `promptInputDictationPrompt()` says "Release to
   send" above a surface the app draws around a bare `PromptInputField`.
