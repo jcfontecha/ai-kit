@@ -148,6 +148,13 @@ private struct PromptInputQuestionPicture: View {
       .contentShape(.rect)
     }
     .buttonStyle(PromptInputQuestionPictureStyle(reducesMotion: reduceMotion))
+    // On the button itself: the menu's own view has it as an element too, and it would be read twice.
+    .accessibilityAddTraits(isPicked ? .isSelected : [])
+    .accessibilityLabel([option.label, option.pictureLabel, option.description].compactMap { $0 }.joined(separator: ", "))
+    .accessibilityValue(number.map { "Number \($0)" } ?? "")
+    .accessibilityActions {
+      if let link = option.link { Button("Where it’s from") { openURL(link) } }
+    }
     // The large picture is the menu's own, with what can be done with it under it.
     .contextMenu {
       Button(isPicked ? "Unpick" : "Pick", systemImage: isPicked ? "minus.circle" : "checkmark.circle", action: onSelect)
@@ -157,14 +164,6 @@ private struct PromptInputQuestionPicture: View {
       }
     } preview: {
       large
-    }
-    .accessibilityElement(children: .ignore)
-    .accessibilityAddTraits(isPicked ? [.isButton, .isSelected] : .isButton)
-    .accessibilityLabel([option.label, option.pictureLabel, option.description].compactMap { $0 }.joined(separator: ", "))
-    .accessibilityValue(number.map { "Number \($0)" } ?? "")
-    .accessibilityAction(.default, onSelect)
-    .accessibilityActions {
-      if let link = option.link { Button("Where it’s from") { openURL(link) } }
     }
   }
 
@@ -186,6 +185,7 @@ private struct PromptInputQuestionPicture: View {
             .frame(height: 21)
             .background(.black.opacity(0.55), in: .capsule)
             .padding(7)
+            .accessibilityHidden(true)
         }
       }
       .clipShape(Self.shape)
@@ -209,6 +209,7 @@ private struct PromptInputQuestionPicture: View {
             .background(.primary, in: .circle)
             .overlay { Circle().strokeBorder(.background, lineWidth: 1.5) }
             .padding(9)
+            .accessibilityHidden(true)
             .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
         }
       }
