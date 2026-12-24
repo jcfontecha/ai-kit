@@ -910,7 +910,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
             }
           }
         } else {
-          executeScrollToEnd(animated: true)
+          moveWithComposer()
         }
       } else {
         let targetY = scroller.core.realEndOffsetY
@@ -930,6 +930,23 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     }
 
     recordObservedLayout()
+  }
+
+  /// The composer grows and shrinks on a spring as it gains and loses the
+  /// keyboard, while its safe area reaches the conversation as one change.
+  /// The latest messages stay on the composer by moving on the same spring.
+  /// A scroll of UIKit's own ends early when the keyboard's change comes, and
+  /// the messages jump.
+  private func moveWithComposer() {
+    let targetY = scroller.core.realEndOffsetY
+    guard abs(collectionView.contentOffset.y - targetY) > ConversationScrollerConstants.positionEpsilon else { return }
+    performProgrammaticUpdate {
+      UIView.animate(springDuration: 0.3, bounce: 0, options: .allowUserInteraction) {
+        self.collectionView.contentOffset = CGPoint(x: 0, y: targetY)
+      }
+      syncCoreGeometryFromCollectionView()
+      recordObservedLayout()
+    }
   }
 
   private func restoreAnchoredOffsetIfNeeded() {
