@@ -38,7 +38,8 @@ struct ChatAttachedItemLabel<Picture: View>: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(item.title)
           .font(.caption.weight(.semibold))
-          .lineLimit(item.detail == nil || height > 56 ? 2 : 1)
+          // One long word, such as a handle, ends in … and isn't broken in two.
+          .lineLimit(item.title.contains(" ") && (item.detail == nil || height > 56) ? 2 : 1)
           .multilineTextAlignment(.leading)
         if let detail = item.detail {
           Text(detail)
