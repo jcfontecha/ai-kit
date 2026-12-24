@@ -14,12 +14,12 @@ struct ReplyStart: ViewModifier {
     }
   }
 
-  /// The part a reply's last words begin with. Nil while the turn works below them, or before it has any.
+  /// The part a reply's last words begin with, where its work isn't shown as lines (`TurnWork.replyPlace`). Nil while the
+  /// turn works below them, or before it has any.
   nonisolated static func part(in parts: [ChatMessagePart]) -> String? {
     let work = parts.lastIndex {
       switch $0 {
       case .tool, .reasoning: true
-      case .data(let data): data.type == TurnWork.partType
       default: false
       }
     }

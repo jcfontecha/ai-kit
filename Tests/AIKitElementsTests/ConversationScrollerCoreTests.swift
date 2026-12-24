@@ -916,9 +916,26 @@ private func readingCore(offsetY: CGFloat, start: CGFloat? = 700) -> Conversatio
   #expect(core.mode == .followingBottom)
 }
 
+@Test func replyStart_isFollowedAfterASendFromFurtherUp() {
+  var core = readingCore(offsetY: 100)
+  core.userScrollIntent()
+  let sent = ConversationScrollRow(id: "u2", isAnchor: false, takesToEnd: true)
+  #expect(core.handleContentChange(rows: [row("u1"), row("a1"), sent], rowGap: 12, bottomContentPadding: 0) == .toEnd(animated: true))
+  core.geometry.offsetY = 800
+  _ = core.handleScrollPhase(.idle)
+  #expect(core.mode == .followingBottom)
+}
+
+@Test func replyStart_aRowClosedAtTheEndLeavesTheReaderThere() {
+  var core = readingCore(offsetY: 800)
+  core.rowResizeBegan()
+  core.rowResizeSettled()
+  #expect(core.mode == .freeScrolling)
+}
+
 @Test func replyStart_isTheFirstWordsAfterTheWork() {
   func text(_ words: String) -> ChatMessagePart { .text(.init(id: words, text: words, state: .done)) }
-  let work = TurnWork.part(0), slides = ChatMessagePart.data(.init(type: "data-slides", id: "s", data: .null))
+  let work = ChatMessagePart.reasoning(.init(id: "r", text: "Hm.", state: .done)), slides = ChatMessagePart.data(.init(type: "data-slides", id: "s", data: .null))
   #expect(ReplyStart.part(in: [work]) == nil)
   #expect(ReplyStart.part(in: [work, text("Here they are.")]) == "part-1")
   #expect(ReplyStart.part(in: [work, slides, text(" "), text("One."), slides, text("Two.")]) == "part-3")

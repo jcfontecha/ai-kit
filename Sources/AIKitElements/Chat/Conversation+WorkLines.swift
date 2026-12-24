@@ -118,6 +118,8 @@ struct TurnWork: Equatable {
   var entries: [Entry] = []
   /// Something shows below the first stretch or the header.
   var hasMore = false
+  /// The first words of the reply, by the place of their part. Nil while the turn works below them.
+  var replyPlace: Int?
   var isRunning = false
   var isStopped = false
   /// The message as it came. Folding is only for drawing: its words are copied and cited whole.
@@ -250,6 +252,7 @@ struct TurnWork: Equatable {
     let isKept = { (place: Int) in turn.stretches[place]?.contains { !$0.isPassing } == true }
     // The last words, and all that came with them, are the reply. What was said before more work goes in with it.
     let reply = words.last?.stretch
+    if !isWorking { turn.replyPlace = words.first { $0.stretch == reply }?.place }
     if stretches.contains(where: { isKept($0.place) && $0.place != turn.going }) {
       for (index, stretch) in stretches.enumerated() where stretch.place != turn.going {
         turn.entries += (turn.stretches[stretch.place] ?? []).filter { !$0.isPassing }.map(Entry.line)

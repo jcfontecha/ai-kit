@@ -10,8 +10,8 @@ import Observation
 @Observable
 final class ConversationScroller {
   @ObservationIgnored var core: ConversationScrollerCore
-  /// Where the words of a reply begin in its row.
-  @ObservationIgnored private(set) var replyStart: (messageID: String, part: String, y: CGFloat)?
+  /// Where the words of each reply begin in its row, by its message.
+  @ObservationIgnored private(set) var replyStarts: [String: (part: String, y: CGFloat)] = [:]
   @ObservationIgnored var replyStartChanged: () -> Void = {}
   @ObservationIgnored private var rowResizeTask: Task<Void, Never>?
 
@@ -85,7 +85,7 @@ final class ConversationScroller {
   }
 
   func replyStarts(at y: CGFloat, with part: String, in messageID: String) {
-    replyStart = (messageID, part, y)
+    replyStarts[messageID] = (part, y)
     replyStartChanged()
   }
 

@@ -82,6 +82,17 @@ final class ConversationWorkLinesTests: XCTestCase {
     XCTAssertEqual(shown([asked, reply([thinking, text("One"), thinking, text("Two")])], .ready).turns["a"]?.folded, [])
   }
 
+  /// `conversationShowsRepliesFromTheirStart()` reads the reply from there.
+  func testTheReplyBeginsAtTheSamePlaceOnceTheTurnIsDone() {
+    let all = [thinking, text("One"), thinking, text("Two"), row, text("Three")]
+    XCTAssertEqual(shown([asked, reply(Array(all.prefix(2)))], .streaming).turns["a"]?.replyPlace, 1)
+    XCTAssertNil(shown([asked, reply(Array(all.prefix(3)))], .streaming).turns["a"]?.replyPlace)
+    XCTAssertEqual(shown([asked, reply(all)], .streaming).turns["a"]?.replyPlace, 3)
+    let done = shown([asked, reply(all)], .ready)
+    XCTAssertEqual(done.turns["a"]?.replyPlace, 3)
+    XCTAssertEqual(done.messages.last?.parts[3], text("Two"))
+  }
+
   func testMoreWorkGoesOnBelowTheWordsAndTheNextWordsFoldItAll() throws {
     let first = [tool("search"), row, text("One more thing")]
     let working = shown([asked, reply(first + [thinking, tool("draw", .inputStreaming)])], .streaming)

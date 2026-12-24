@@ -113,6 +113,9 @@ struct ConversationScrollerCore {
   // frame.
   private(set) var holdsUntilScroll = false
 
+  // The jump under way is to the end itself, not to a message that was sent.
+  private var jumpIsToRead = false
+
   init(usesSynchronousLayout: Bool = false) {
     self.usesSynchronousLayout = usesSynchronousLayout
   }
@@ -269,7 +272,9 @@ struct ConversationScrollerCore {
     if mode != .followingBottom, rows.contains(where: \.takesToEnd) {
       let known = Set(previousIDs)
       if let last = rows.lastIndex(where: { known.contains($0.id) }), rows[(last + 1)...].contains(where: \.takesToEnd) {
-        return scrollToEndRequested()
+        let command = scrollToEndRequested()
+        jumpIsToRead = false
+        return command
       }
     }
 
@@ -425,7 +430,7 @@ struct ConversationScrollerCore {
   mutating func rowResizeSettled() {
     guard holdsUntilScroll else { return }
     holdsUntilScroll = false
-    if mode == .freeScrolling, canRearmFollow || (spacerHeight == 0 && isAtEnd) {
+    if mode == .freeScrolling, canRearmFollow || (spacerHeight == 0 && isAtEnd && !holdsReplyStart) {
       rearmFollow()
     }
   }
@@ -435,6 +440,7 @@ struct ConversationScrollerCore {
     spacerHeight = 0
     anchoredRowID = nil
     anchoredTargetOffset = nil
+    jumpIsToRead = true
     mode = .settlingJump
     return .toEnd(animated: true)
   }
@@ -485,9 +491,9 @@ struct ConversationScrollerCore {
     return abs(distanceFromEnd) <= K.scrollEdgeThreshold
   }
 
-  // A reader who went to the end of a long reply stays there.
+  // A reader who went to the end of a long reply stays there. A message they sent goes on to its reply.
   private mutating func settleJump() {
-    mode = holdsReplyStart ? .freeScrolling : .followingBottom
+    mode = holdsReplyStart && jumpIsToRead ? .freeScrolling : .followingBottom
   }
 
   private mutating func rearmFollow() {

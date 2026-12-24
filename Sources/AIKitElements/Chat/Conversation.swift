@@ -70,7 +70,7 @@ public struct Conversation<MessageView: View>: View {
       let isSent = message.role == .user
       return ConversationScrollRow(
         id: message.id, isAnchor: anchorsNewUserMessagesToTop && isSent, takesToEnd: scrollsToSentMessages && isSent,
-        replyStart: message.id == displayMessages.last?.id ? replyStart(of: message) : nil)
+        replyStart: message.id == displayMessages.last?.id ? replyStart(of: message, turn: turns[message.id]) : nil)
     }
 
     #if os(iOS)
@@ -278,8 +278,9 @@ public struct Conversation<MessageView: View>: View {
       isRunning: status == .submitted || status == .streaming)
   }
 
-  private func replyStart(of message: ChatMessage) -> String? {
-    showsRepliesFromTheirStart && message.role == .assistant ? ReplyStart.part(in: message.parts) : nil
+  private func replyStart(of message: ChatMessage, turn: TurnWork?) -> String? {
+    guard showsRepliesFromTheirStart, message.role == .assistant else { return nil }
+    return if let turn { turn.replyPlace.map { "part-\($0)" } } else { ReplyStart.part(in: message.parts) }
   }
 
   private func row(_ message: ChatMessage, turn: TurnWork?) -> some View {
@@ -291,7 +292,7 @@ public struct Conversation<MessageView: View>: View {
       }
     }
     .environment(\.turnWork, turn)
-    .modifier(ReplyStartReader(part: replyStart(of: message), scroller: scroller, messageID: message.id))
+    .modifier(ReplyStartReader(part: replyStart(of: message, turn: turn), scroller: scroller, messageID: message.id))
     // The header holds still as its lines open below it, on iPhone too.
     .transformEnvironment(\.conversationWillResizeRow) { if turn != nil { $0 = .init(scroller: scroller) } }
   }

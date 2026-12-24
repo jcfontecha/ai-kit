@@ -601,8 +601,7 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
   }
 
   private var replyStartY: CGFloat? {
-    guard let last = lastRows.last, let part = last.replyStart, let start = scroller.replyStart,
-      start.messageID == last.id, start.part == part
+    guard let last = lastRows.last, let part = last.replyStart, let start = scroller.replyStarts[last.id], start.part == part
     else { return nil }
     return contentMinY(forRowID: last.id).map { $0 + start.y }
   }
@@ -1074,11 +1073,11 @@ final class ConversationCollectionViewController<MessageView: View>: UIViewContr
     // An offset-only accessibility scroll that moves closer to the real bottom
     // (from older messages above OR from inside a retained tail spacer below)
     // does not emit end-dragging/end-decelerating callbacks, so settle it as
-    // idle here to re-arm bottom follow immediately.
+    // idle here to re-arm follow immediately. So is one back to the first line of a
+    // reply that is read from there.
     if isInstantExternalScroll, scroller.core.mode == .freeScrolling {
-      let realEndY = scroller.core.realEndOffsetY
-      let movedCloserToRealEnd = abs(realEndY - geometry.offsetY) < abs(realEndY - previousOffsetY)
-      if movedCloserToRealEnd {
+      let restY = scroller.core.followOffsetY
+      if abs(restY - geometry.offsetY) < abs(restY - previousOffsetY) {
         _ = scroller.scrollPhase(.idle)
       }
     }
