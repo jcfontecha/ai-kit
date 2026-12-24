@@ -802,7 +802,9 @@ public struct PromptInputField: View {
       acceptsTouches: isExpanded || surfaceFocusRequest == nil,
       onPasteImages: onPasteImages,
       onEditingChanged: { isEditing in
-        isFocused = isEditing
+        // Everything around the field hears of it a frame late. Without this the glass is at its new height at once, and stands
+        // there until the keyboard comes.
+        withAnimation(.smooth(duration: 0.3)) { isFocused = isEditing }
         guard isEditing else { return }
         keepChatSheetExpandedIfConfigured()
       }
