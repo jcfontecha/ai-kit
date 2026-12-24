@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A question whose every option has a `picture` is answered by the pictures: large and whole, side by side in a row that
+  scrolls sideways when there are many, each with its words under it. Those of a `multiSelect` question are numbered in
+  the order they are picked. Holding one shows all of it, and opens `link`, where it is from. `pictureBadge` stands in its
+  corner, and `pictureLabel` is what VoiceOver says it is. Questions without pictures, or with only some, stay a list, and
+  so does one asked in accessibility text sizes.
+- `AskUserQuestion.Option.id`: answers name an option by it, so two can have the same label. It is the label unless given.
 - Dictation never ends without a word. A recording that is silent, can't be read or isn't transcribed says so in the
   composer's own row, with Try again, and is kept until its words are in the field or it is cancelled, which a question in the composer allows too. What was said lands in the draft
   too when a call, another sound or the composer going away ends it. `promptInputDraftID(_:)` names a draft, whose

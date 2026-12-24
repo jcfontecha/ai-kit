@@ -1529,7 +1529,9 @@ public struct PromptInputField: View {
   }
 
   private var questionPrimaryLabel: String? {
-    guard questionRequest != nil else { return nil }
+    guard let questionRequest else { return nil }
+    // Pictures say what is picked, and the arrow sends them.
+    if asksPlainly, questionRequest.questions.count == 1, activeQuestion?.isAnsweredWithPictures == true { return nil }
     return isLastQuestion ? "Submit" : "Next"
   }
 
@@ -1540,7 +1542,7 @@ public struct PromptInputField: View {
   }
 
   /// Picking a single choice moves on by itself, a beat later so the pick is seen landing.
-  private func selectQuestionOption(_ question: AskUserQuestion, _ label: String) {
+  private func selectQuestionOption(_ question: AskUserQuestion, _ id: String) {
     questionAutoAdvanceTask?.cancel()
     #if os(iOS)
     // Picking means typing is over; the field also only takes the cleared answer once unfocused.
@@ -1548,7 +1550,7 @@ public struct PromptInputField: View {
     #endif
     var displaced: String?
     withAnimation(.snappy(duration: 0.28)) {
-      displaced = questionSession.toggle(label, in: question)
+      displaced = questionSession.toggle(id, in: question)
     }
     questionSelectionCount += 1
     // A typed answer the pick replaced goes to the draft rather than being lost.

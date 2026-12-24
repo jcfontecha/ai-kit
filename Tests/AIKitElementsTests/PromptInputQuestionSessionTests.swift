@@ -79,4 +79,65 @@ final class PromptInputQuestionSessionTests: XCTestCase {
       ["store": .options(["SQLite"]), "targets": .options([]), "confirm": .options(["No"])]
     )
   }
+
+  func testPicturesAreForQuestionsWhoseEveryAnswerHasOne() {
+    func question(_ pictures: [String?]) -> AskUserQuestion {
+      AskUserQuestion(id: "cover", header: "", question: "Which is the cover?", options: pictures.enumerated().map { index, picture in
+        .init("Unsplash", id: "\(index)", picture: picture.flatMap(URL.init(string:)))
+      })
+    }
+    XCTAssertTrue(question(["file:///a.jpg", "file:///b.jpg"]).isAnsweredWithPictures)
+    XCTAssertFalse(question(["file:///a.jpg", nil]).isAnsweredWithPictures)
+    XCTAssertFalse(question([nil, nil]).isAnsweredWithPictures)
+    XCTAssertFalse(question(["file:///a.jpg"]).isAnsweredWithPictures)
+    XCTAssertFalse(question([]).isAnsweredWithPictures)
+    // A code sample or a sketch needs the room of the list.
+    var drawn = question(["file:///a.jpg", "file:///b.jpg"])
+    drawn.options[0].preview = "[ title ]"
+    XCTAssertFalse(drawn.isAnsweredWithPictures)
+  }
+
+  func testAnOptionIsNamedByItsLabelUnlessItHasAnID() {
+    var plain = AskUserQuestion.Option("Red"), named = AskUserQuestion.Option("Red", id: "1")
+    plain.label = "Blue"
+    named.label = "Blue"
+    XCTAssertEqual([plain.id, named.id], ["Blue", "1"])
+  }
+
+  /// As two pictures found at the same place do.
+  func testOptionsWithTheSameWordsAreToldApartByID() {
+    let found = AskUserQuestion(
+      id: "found", header: "", question: "Which ones go in?",
+      options: [.init("Unsplash", id: "a"), .init("Unsplash", id: "b"), .init("City blog", id: "c")], multiSelect: true
+    )
+    var session = PromptInputQuestionSession()
+    _ = session.toggle("c", in: found)
+    _ = session.toggle("a", in: found)
+    XCTAssertTrue(session.isSelected("a", in: found))
+    XCTAssertFalse(session.isSelected("b", in: found))
+    XCTAssertEqual(session.answers(for: [found]), ["found": .options(["c", "a"])])
+  }
+
+  /// The card is 330 points between its margins on most iPhones.
+  func testTwoOrThreePicturesShareTheRoomWhole() {
+    let slides = PromptInputQuestionPictureRow(ratios: [4 / 5, 4 / 5], room: 330)
+    XCTAssertEqual(slides.height, 200)
+    XCTAssertEqual(slides.widths, [160, 160])
+
+    let mixed = PromptInputQuestionPictureRow(ratios: [4 / 5, 3 / 4, 9 / 16], room: 330)
+    XCTAssertEqual(mixed.height, 149, accuracy: 1)
+    XCTAssertEqual(mixed.widths.reduce(0, +) + 16, 330, accuracy: 0.01)
+  }
+
+  func testMoreOrWiderPicturesScroll() {
+    XCTAssertEqual(PromptInputQuestionPictureRow(ratios: Array(repeating: 3 / 4, count: 4), room: 330).height, 150)
+    let wide = PromptInputQuestionPictureRow(ratios: [16 / 9, 4 / 3, 1], room: 330)
+    XCTAssertEqual(wide.height, 150)
+    XCTAssertGreaterThan(wide.widths.reduce(0, +), 330)
+    // Wider than 4:3 and narrower than 9:16 are cropped to that, and one that isn't there keeps a place.
+    XCTAssertEqual(wide.widths[0], 200, accuracy: 0.01)
+    let tall = PromptInputQuestionPictureRow(ratios: [1 / 3, nil, 3 / 4, 1], room: 330)
+    XCTAssertEqual(tall.widths[0], 150 * 9 / 16, accuracy: 0.01)
+    XCTAssertEqual(tall.widths[1], 112.5, accuracy: 0.01)
+  }
 }
