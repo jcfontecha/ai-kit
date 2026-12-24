@@ -28,7 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ChatTheme.ComposerTheme.showsSend`: `false` takes send away from a composer that is part of a larger form, whose own
   buttons say what happens with the message. A dictation then ends with ✓ and goes in the field.
 - `ChatTheme.ComposerTheme.staysInOneRow`: the Mac's composer in one row, for a field that stands by itself over a page. It
-  grows with the lines typed, and opens for attachments, a header, an edit, a question or a quote.
+  grows with the lines typed, its controls at the last one, and opens for attachments, a header, an edit, a question or a
+  quote.
+- `ChatTheme.ComposerTheme.cursorColor`: the color of the Mac's cursor in the text, where the system's stays blue in an app
+  with a `tint` of its own.
 - `promptInputOpens(_:)`: a composer that stays one row and stands for a larger one somewhere else, such as in a sheet. A tap
   on its draft opens that one; its microphone and send work in place. `promptInputDictationPrompt()` says "Release to
   send" above a surface the app draws around a bare `PromptInputField`.
@@ -192,6 +195,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PromptInput` at the accessibility text sizes shows four lines before it scrolls, not eight, so its
   buttons stay above the keyboard. The arrow, Stop and check no longer outgrow their circle.
 - The add menu's titles are no longer cut off at the accessibility text sizes.
+- VoiceOver on iPhone and iPad reads the composer's + and model buttons once, without a second element behind each.
 - A reply's row on iPhone and iPad grows with its words as they arrive and wrap, instead of cutting them off or
   running up into the row above.
 - Scrolling back to a short reply on iPhone and iPad no longer shows it too low, over the message below, when a longer

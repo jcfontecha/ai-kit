@@ -96,6 +96,7 @@ struct PromptInputMacTextView: NSViewRepresentable {
   private func configure(_ textView: ComposerTextView, context: Context) {
     textView.onPasteImages = onPasteImages
     textView.onEditingChanged = onEditingChanged
+    textView.insertionPointColor = context.environment.chatTheme.composer.cursorColor.map { NSColor($0) } ?? .textInsertionPointColor
     context.coordinator.onSubmit = onSubmit
     context.coordinator.onCancel = onCancel
   }

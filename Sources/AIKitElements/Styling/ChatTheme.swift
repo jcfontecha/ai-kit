@@ -178,6 +178,8 @@ public struct ChatTheme: Sendable {
     /// stands by itself, such as over a page of content. `false`, the default, keeps a row of controls under the text. On
     /// iOS the composer always rests in one row.
     public var staysInOneRow: Bool
+    /// The color of the Mac's cursor in the text, the system's unless given. On iOS it takes the view's `tint`.
+    public var cursorColor: Color?
 
     public init(
       surface: Surface = .glass,
@@ -189,7 +191,8 @@ public struct ChatTheme: Sendable {
       surfaceIsInteractive: Bool = true,
       emptySendVisibility: ControlVisibility? = nil,
       showsSend: Bool = true,
-      staysInOneRow: Bool = false
+      staysInOneRow: Bool = false,
+      cursorColor: Color? = nil
     ) {
       self.surface = surface
       self.size = size
@@ -201,6 +204,7 @@ public struct ChatTheme: Sendable {
       self.emptySendVisibility = emptySendVisibility
       self.showsSend = showsSend
       self.staysInOneRow = staysInOneRow
+      self.cursorColor = cursorColor
     }
   }
 

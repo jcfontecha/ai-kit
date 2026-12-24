@@ -147,7 +147,7 @@ struct PromptInputModelLabel: View {
     }
     .buttonStyle(.plain)
     .opacity(isPresented ? 0 : 1)
-    .background(PromptInputOverlayAnchorView(anchor: anchor))
+    .background(PromptInputOverlayAnchorView(anchor: anchor).accessibilityHidden(true))
     .accessibilityLabel("Model")
     .accessibilityValue(configuration.accessibilityValue)
     #endif
