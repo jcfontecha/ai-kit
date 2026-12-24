@@ -12,6 +12,10 @@ private struct ConversationAnchorsNewUserMessagesToTopKey: EnvironmentKey {
   static let defaultValue: Bool = false
 }
 
+private struct ConversationShowsRepliesFromTheirStartKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
 private struct ConversationScrollsToSentMessagesKey: EnvironmentKey {
   static let defaultValue: Bool = false
 }
@@ -68,6 +72,12 @@ public extension EnvironmentValues {
     set { self[ConversationAnchorsNewUserMessagesToTopKey.self] = newValue }
   }
 
+  /// Whether a reply that is taller than the conversation is read from its first line.
+  var conversationShowsRepliesFromTheirStart: Bool {
+    get { self[ConversationShowsRepliesFromTheirStartKey.self] }
+    set { self[ConversationShowsRepliesFromTheirStartKey.self] = newValue }
+  }
+
   /// Debug-only overlay for inspecting/copying scroll state.
   var conversationDebugOverlayEnabled: Bool {
     get { self[ConversationDebugOverlayEnabledKey.self] }
@@ -103,6 +113,14 @@ public extension View {
   /// that is scrolled to the top (`conversationAnchorsNewUserMessagesToTop(_:peek:)`) still is.
   func conversationScrollsToSentMessages(_ scrolls: Bool = true) -> some View {
     environment(\.conversationScrollsToSentMessages, scrolls)
+  }
+
+  /// Keeps the first line of the last reply in view on iPhone and iPad, for a conversation too short to show all of it.
+  /// The conversation follows the turn as it works, and the words as they come, until their first line is at the top.
+  /// When the turn goes back to work below its words, the conversation follows that again. Without it a conversation
+  /// that follows its end shows the end of a long reply.
+  func conversationShowsRepliesFromTheirStart(_ shows: Bool = true) -> some View {
+    environment(\.conversationShowsRepliesFromTheirStart, shows)
   }
 
   func conversationDebugOverlayEnabled(_ enabled: Bool) -> some View {

@@ -736,6 +736,7 @@ public struct AssistantMessage: View {
           workDuration: workDuration,
           onToolApprovalResponse: onToolApprovalResponse
         )
+        .modifier(ReplyStart(part: part.id))
         .modifier(PartSpacing(part, top: topSpacing, turn: turnWork))
       }
     }

@@ -10,6 +10,9 @@ import Observation
 @Observable
 final class ConversationScroller {
   @ObservationIgnored var core: ConversationScrollerCore
+  /// Where the words of each reply begin in its row, by its message.
+  @ObservationIgnored private(set) var replyStarts: [String: (part: String, y: CGFloat)] = [:]
+  @ObservationIgnored var replyStartChanged: () -> Void = {}
   @ObservationIgnored private var rowResizeTask: Task<Void, Never>?
 
   private(set) var spacerHeight: CGFloat = 0
@@ -79,6 +82,11 @@ final class ConversationScroller {
     )
     syncMirrors()
     return target
+  }
+
+  func replyStarts(at y: CGFloat, with part: String, in messageID: String) {
+    replyStarts[messageID] = (part, y)
+    replyStartChanged()
   }
 
   func userScrollIntent() {
@@ -169,7 +177,7 @@ final class ConversationScroller {
     // publishing them flickers the preference, and an edge emitted during a
     // sheet-presentation transaction is lost by onPreferenceChange, leaving
     // the arrow stuck. Only released modes report a real off-end position.
-    let atEndForArrow = core.isAtEnd || core.mode == .followingBottom || core.mode == .settlingJump
+    let atEndForArrow = core.isAtEnd || (core.mode == .followingBottom && core.holdsReplyStart == false) || core.mode == .settlingJump
     if isAtEnd != atEndForArrow { isAtEnd = atEndForArrow }
     if isFollowing != core.isFollowing { isFollowing = core.isFollowing }
     if visibleCount != core.visibleCount { visibleCount = core.visibleCount }

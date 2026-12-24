@@ -19,6 +19,8 @@ enum ConversationScrollerConstants {
   static let scrollEdgeThreshold: CGFloat = 8
   // Pixels of the previous turn kept visible above a newly anchored row.
   static let previousItemPeek: CGFloat = 64
+  // Room above the first line of a reply that is read from its start.
+  static let replyStartMargin: CGFloat = 12
   // Two offsets within this range are treated as equal.
   static let positionEpsilon: CGFloat = 0.5
   // Breathing room between the last message and the bottom overlay.
@@ -38,6 +40,9 @@ struct ConversationScrollGeometry: Equatable {
   var containerHeight: CGFloat = 0
   var topInset: CGFloat = 0
   var bottomInset: CGFloat = 0
+  // Where the words of the last reply begin in the content, for a conversation whose replies are read from their
+  // start. Nil while the turn works below its words, or before it has any.
+  var replyStartY: CGFloat?
 }
 
 // Internal scroll mode. Decides how the viewport reacts to content and resize.
@@ -68,6 +73,8 @@ struct ConversationScrollRow: Equatable {
   var id: String
   var isAnchor: Bool
   var takesToEnd = false
+  /// The part the last reply is read from, while its words are what it ends with.
+  var replyStart: String?
 }
 
 struct ConversationScrollerCore {
@@ -106,6 +113,9 @@ struct ConversationScrollerCore {
   // frame.
   private(set) var holdsUntilScroll = false
 
+  // The jump under way is to the end itself, not to a message that was sent.
+  private var jumpIsToRead = false
+
   init(usesSynchronousLayout: Bool = false) {
     self.usesSynchronousLayout = usesSynchronousLayout
   }
@@ -119,6 +129,19 @@ struct ConversationScrollerCore {
   var realEndOffsetY: CGFloat {
     guard endMarkerContentMaxY.isFinite else { return minOffsetY }
     return max(minOffsetY, endMarkerContentMaxY - geometry.topInset - geometry.containerHeight)
+  }
+
+  // Where the viewport rests while it follows: the end, or the first line of a reply that is taller than the viewport.
+  var followOffsetY: CGFloat {
+    guard let start = geometry.replyStartY else { return realEndOffsetY }
+    return min(realEndOffsetY, max(minOffsetY, start - geometry.topInset - K.replyStartMargin))
+  }
+
+  // Following, with the reply's end below the fold.
+  var holdsReplyStart: Bool { followOffsetY < realEndOffsetY - K.scrollEdgeThreshold }
+
+  private var isWhereItFollows: Bool {
+    holdsReplyStart ? abs(geometry.offsetY - followOffsetY) <= K.positionEpsilon : isAtEnd
   }
 
   // The marker sits before the tail spacer, so the distance excludes the
@@ -249,7 +272,9 @@ struct ConversationScrollerCore {
     if mode != .followingBottom, rows.contains(where: \.takesToEnd) {
       let known = Set(previousIDs)
       if let last = rows.lastIndex(where: { known.contains($0.id) }), rows[(last + 1)...].contains(where: \.takesToEnd) {
-        return scrollToEndRequested()
+        let command = scrollToEndRequested()
+        jumpIsToRead = false
+        return command
       }
     }
 
@@ -276,7 +301,7 @@ struct ConversationScrollerCore {
     // Arrival at the end settles a jump into following even when no .idle
     // phase fires (e.g. macOS scrollbar drags emit no phase events).
     if mode == .settlingJump {
-      if isAtEnd { mode = .followingBottom }
+      if isAtEnd { settleJump() }
       return nil
     }
 
@@ -296,10 +321,10 @@ struct ConversationScrollerCore {
     if mode == .followingBottom {
       if let isUserDragging {
         if isUserDragging {
-          if offsetChanged, isAtEnd == false {
+          if offsetChanged, isWhereItFollows == false {
             mode = .freeScrolling
           }
-        } else if isAtEnd == false {
+        } else if isWhereItFollows == false {
           let animated = viewportChanged && contentHeightChanged == false
           return .toEnd(animated: animated)
         }
@@ -350,7 +375,7 @@ struct ConversationScrollerCore {
       updateSpacer(forTargetOffset: target)
       return nil
     }
-    if mode == .followingBottom, isAtEnd == false {
+    if mode == .followingBottom, isWhereItFollows == false {
       return .toEnd(animated: false)
     }
     return nil
@@ -405,7 +430,7 @@ struct ConversationScrollerCore {
   mutating func rowResizeSettled() {
     guard holdsUntilScroll else { return }
     holdsUntilScroll = false
-    if mode == .freeScrolling, canRearmFollow || (spacerHeight == 0 && isAtEnd) {
+    if mode == .freeScrolling, canRearmFollow || (spacerHeight == 0 && isAtEnd && !holdsReplyStart) {
       rearmFollow()
     }
   }
@@ -415,6 +440,7 @@ struct ConversationScrollerCore {
     spacerHeight = 0
     anchoredRowID = nil
     anchoredTargetOffset = nil
+    jumpIsToRead = true
     mode = .settlingJump
     return .toEnd(animated: true)
   }
@@ -431,7 +457,7 @@ struct ConversationScrollerCore {
       // retry converges.
       if mode == .settlingJump {
         if isAtEnd {
-          mode = .followingBottom
+          settleJump()
           return nil
         }
         return .toEnd(animated: true)
@@ -460,9 +486,14 @@ struct ConversationScrollerCore {
   private var canRearmFollow: Bool {
     if usesSynchronousLayout {
       guard endMarkerContentMaxY.isFinite else { return false }
-      return abs(realEndOffsetY - geometry.offsetY) <= K.scrollEdgeThreshold
+      return abs(followOffsetY - geometry.offsetY) <= K.scrollEdgeThreshold
     }
     return abs(distanceFromEnd) <= K.scrollEdgeThreshold
+  }
+
+  // A reader who went to the end of a long reply stays there. A message they sent goes on to its reply.
+  private mutating func settleJump() {
+    mode = holdsReplyStart && jumpIsToRead ? .freeScrolling : .followingBottom
   }
 
   private mutating func rearmFollow() {
