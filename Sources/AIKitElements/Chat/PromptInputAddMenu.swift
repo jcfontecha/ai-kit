@@ -12,13 +12,14 @@ import UniformTypeIdentifiers
 /// and the photos picked are delivered when the panel closes. Elsewhere it opens the system picker.
 /// `onPickItems` hands over the picker's own items instead, for a host that keeps the photos' files.
 /// With `confirms`, the panel has an Attach button that delivers them, and every other way out of it
-/// drops them.
+/// drops them. The picker's items can be clips too (`matching`), and name themselves in the photo library.
 public struct PromptInputPhotosButton: View {
   let title: String
   let systemImage: String
   let customImage: Image?
   let maxSelectionCount: Int
   let confirms: Bool
+  private var kinds = PHPickerFilter.images
   private let pick: PromptInputPhotosPick
 
   @Environment(\.promptInputAddMenuActions) private var menuActions
@@ -59,6 +60,7 @@ public struct PromptInputPhotosButton: View {
     _ title: String = "Photos",
     systemImage: String = "photo.on.rectangle",
     maxSelectionCount: Int = 10,
+    matching kinds: PHPickerFilter = .images,
     confirms: Bool = false,
     onPickItems: @escaping ([PhotosPickerItem]) -> Void
   ) {
@@ -66,6 +68,7 @@ public struct PromptInputPhotosButton: View {
     self.systemImage = systemImage
     self.customImage = nil
     self.maxSelectionCount = maxSelectionCount
+    self.kinds = kinds
     self.confirms = confirms
     self.pick = .items(onPickItems)
   }
@@ -89,7 +92,7 @@ public struct PromptInputPhotosButton: View {
     #else
     if let menuActions {
       Button {
-        menuActions.showPhotos(.init(maxSelectionCount: maxSelectionCount, confirms: confirms, pick: pick))
+        menuActions.showPhotos(.init(maxSelectionCount: maxSelectionCount, kinds: kinds, confirms: confirms, pick: pick))
       } label: {
         label
       }
@@ -98,8 +101,9 @@ public struct PromptInputPhotosButton: View {
         selection: $fallbackSelection,
         maxSelectionCount: maxSelectionCount,
         selectionBehavior: .ordered,
-        matching: .images,
-        preferredItemEncoding: pick.encoding
+        matching: kinds,
+        preferredItemEncoding: pick.encoding,
+        photoLibrary: .shared()
       ) {
         Label {
           Text(title)
@@ -135,6 +139,7 @@ public struct PromptInputPhotosButton: View {
 
 struct PromptInputPhotosRequest {
   var maxSelectionCount: Int
+  var kinds: PHPickerFilter
   var confirms: Bool
   var pick: PromptInputPhotosPick
 }
@@ -363,6 +368,7 @@ private struct PromptInputAddMenuOverlay: View {
     return PromptInputPhotosPanel(
       selection: $photoSelection,
       maxSelectionCount: request.maxSelectionCount,
+      kinds: request.kinds,
       encoding: request.pick.encoding,
       onBack: backToMenu,
       onAttach: request.confirms ? { deliverPhotos(); close(.dissolve) } : nil
@@ -415,6 +421,7 @@ private struct PromptInputAddMenuOverlay: View {
 private struct PromptInputPhotosPanel: View {
   @Binding var selection: [PhotosPickerItem]
   let maxSelectionCount: Int
+  let kinds: PHPickerFilter
   let encoding: PhotosPickerItem.EncodingDisambiguationPolicy
   let onBack: () -> Void
   let onAttach: (() -> Void)?
@@ -426,8 +433,9 @@ private struct PromptInputPhotosPanel: View {
       selection: $selection,
       maxSelectionCount: maxSelectionCount,
       selectionBehavior: .continuousAndOrdered,
-      matching: .images,
-      preferredItemEncoding: encoding
+      matching: kinds,
+      preferredItemEncoding: encoding,
+      photoLibrary: .shared()
     ) {
       Text("Photos")
     }
