@@ -383,7 +383,7 @@ public struct Conversation<MessageView: View>: View {
                   attachments: userAttachments(message), size: pictures.height, cornerRadius: pictures.cornerRadius,
                   alignment: .trailing, keepsShape: pictures.keepsShape, loadsLinks: pictures.loadsLinks)
               case .group:
-                SentPictures(attachments: userAttachments(message), loadsLinks: pictures.loadsLinks)
+                SentAttachments(attachments: userAttachments(message), loadsLinks: pictures.loadsLinks)
               }
             }
             ForEach(Array((userMessageQuotes?(message) ?? []).enumerated()), id: \.offset) { _, quote in
