@@ -25,11 +25,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recording is then there again in its next composer. `promptInputDictation(_:onEvent:)` tells an app's log each step,
   never the words.
 - One dictation records at a time, and the app's own sound settings come back after it.
+- `ChatTheme.ComposerTheme.showsSend`: `false` takes send away from a composer that is part of a larger form, whose own
+  buttons say what happens with the message. A dictation then ends with ✓ and goes in the field.
+- `ChatTheme.ComposerTheme.staysInOneRow`: the Mac's composer in one row, for a field that stands by itself over a page. It
+  grows with the lines typed, and opens for attachments, a header, an edit, a question or a quote.
 - `promptInputOpens(_:)`: a composer that stays one row and stands for a larger one somewhere else, such as in a sheet. A tap
   on its draft opens that one; its microphone and send work in place. `promptInputDictationPrompt()` says "Release to
   send" above a surface the app draws around a bare `PromptInputField`.
 - `TranscriptionModel.prepare()` fetches a language ahead of time. The composer asks for it once the microphone is allowed.
 
+- `PromptInputPhotosButton(matching:onPickItems:)`: the photo panel can offer clips too. The items it hands over carry the
+  photo library's names for them (`itemIdentifier`).
 - `PromptInputPhotosButton(confirms: true)`: the photo panel has an Attach button that says how many photos are
   picked. Only that attaches them; Back, or a tap outside the panel, leaves the message as it was.
 - `ChatTransport.addToolApprovalResponse(_:)` and `addToolOutput(_:)`: a transport gets the

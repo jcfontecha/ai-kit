@@ -18,7 +18,8 @@ struct PromptInputMacTextView: NSViewRepresentable {
   let focusRequestToken: FocusRequestToken
   let onPasteImages: (([NSImage]) -> Void)?
   let onEditingChanged: (Bool) -> Void
-  let onSubmit: () -> Void
+  /// Returns whether it took the Return. Otherwise it is a new line.
+  let onSubmit: () -> Bool
   /// Escape. Returns whether it was taken.
   let onCancel: () -> Bool
 
@@ -102,7 +103,7 @@ struct PromptInputMacTextView: NSViewRepresentable {
   @MainActor
   final class Coordinator: NSObject, NSTextViewDelegate {
     @Binding private var text: String
-    var onSubmit: () -> Void = {}
+    var onSubmit: () -> Bool = { true }
     var onCancel: () -> Bool = { false }
     var lastFocusRequestToken = FocusRequestToken(external: 0, internal: 0)
     var lastTextSource = ""
@@ -142,10 +143,8 @@ struct PromptInputMacTextView: NSViewRepresentable {
       case #selector(NSResponder.insertNewline(_:)):
         // Return finishes an input method's composition first.
         guard textView.hasMarkedText() == false else { return false }
-        if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+        if NSApp.currentEvent?.modifierFlags.contains(.shift) == true || onSubmit() == false {
           textView.insertNewlineIgnoringFieldEditor(nil)
-        } else {
-          onSubmit()
         }
         return true
       case #selector(NSResponder.cancelOperation(_:)):

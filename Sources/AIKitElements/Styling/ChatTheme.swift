@@ -169,6 +169,15 @@ public struct ChatTheme: Sendable {
     /// the microphone too, at rest and open, so the composer reads as a place to type. `.hidden`: only once there's
     /// something to send. Answering a question or commenting on a quote, its button always shows.
     public var emptySendVisibility: ControlVisibility?
+    /// `false` takes send away, also from a full composer, for one that is part of a larger form whose own buttons say
+    /// what happens with the message. What is dictated goes in the field then. `true` is the default. Answering a
+    /// question or commenting on a quote, its button always shows.
+    public var showsSend: Bool
+    /// Keeps the Mac's composer in one row while a message is written: the text, then the microphone and send beside it. It
+    /// grows with the lines typed, and opens for attachments, a header, an edit, a question or a quote. For a field that
+    /// stands by itself, such as over a page of content. `false`, the default, keeps a row of controls under the text. On
+    /// iOS the composer always rests in one row.
+    public var staysInOneRow: Bool
 
     public init(
       surface: Surface = .glass,
@@ -178,7 +187,9 @@ public struct ChatTheme: Sendable {
       addButton: AddButtonTheme? = nil,
       surfaceTint: Color? = nil,
       surfaceIsInteractive: Bool = true,
-      emptySendVisibility: ControlVisibility? = nil
+      emptySendVisibility: ControlVisibility? = nil,
+      showsSend: Bool = true,
+      staysInOneRow: Bool = false
     ) {
       self.surface = surface
       self.size = size
@@ -188,6 +199,8 @@ public struct ChatTheme: Sendable {
       self.surfaceTint = surfaceTint
       self.surfaceIsInteractive = surfaceIsInteractive
       self.emptySendVisibility = emptySendVisibility
+      self.showsSend = showsSend
+      self.staysInOneRow = staysInOneRow
     }
   }
 

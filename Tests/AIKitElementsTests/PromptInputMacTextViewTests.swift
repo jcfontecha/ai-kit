@@ -147,5 +147,22 @@ final class PromptInputMacTextViewTests: XCTestCase {
     XCTAssertEqual(field.scrollView.contentView.bounds.width, field.scrollView.bounds.width)
     XCTAssertEqual(field.hidden.width, 0)
   }
+
+  /// Kept in one row, the field takes words where it stands, grows with their lines, and opens for what goes with them.
+  func testStaysInOneRowUntilSomethingGoesWithTheMessage() {
+    func height(of text: String = "", isOneRow: Bool = true, hasHeader: Bool = false) -> CGFloat {
+      let field = PromptInputField(text: .constant(text), status: .ready, onSend: { _ in }, onStop: {})
+        .promptInputHeader(isPresent: hasHeader) { Color.clear.frame(height: 40) }
+        .chatTheme(ChatTheme(composer: .init(addButton: .init(unavailableVisibility: .hidden), staysInOneRow: isOneRow)))
+        .frame(width: 400)
+      return NSHostingController(rootView: field).sizeThatFits(in: CGSize(width: 400, height: 1000)).height
+    }
+    let row = ChatTheme.ComposerTheme().metrics.collapsedHeight
+    XCTAssertEqual(height(), row)
+    XCTAssertEqual(height(of: "Four slides about the bus"), row)
+    XCTAssertGreaterThan(height(of: String(repeating: "Four slides about the bus. ", count: 12)), row)
+    XCTAssertGreaterThan(height(hasHeader: true), row + 40)
+    XCTAssertGreaterThan(height(isOneRow: false), row)
+  }
 }
 #endif

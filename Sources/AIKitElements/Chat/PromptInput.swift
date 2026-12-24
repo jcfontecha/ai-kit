@@ -325,7 +325,8 @@ private func dismissKeyboard() {
 /// reply streams. Focused or holding text, it opens into two rows: the text on top, and `+`, the
 /// model picker, the accessories and send below. Long text adds a toggle that fills the screen.
 ///
-/// On macOS it is always open: the text on top, its row of controls below. Return sends; Shift-Return
+/// On macOS it is always open: the text on top, its row of controls below, unless the theme keeps it in one row
+/// (`ComposerTheme.staysInOneRow`). Return sends; Shift-Return
 /// and Option-Return start a new line; Escape leaves an edit or a comment on a quote.
 public struct PromptInputField: View {
   @Binding public var text: String
@@ -435,7 +436,7 @@ public struct PromptInputField: View {
 
   public var body: some View {
     PromptInputLayout(
-      isExpanded: isExpanded, fillsHeight: isFullScreen, isDictating: isDictating, startsAtEdge: opens != nil, metrics: metrics
+      isExpanded: isExpanded, fillsHeight: isFullScreen, isDictating: isDictating, startsAtEdge: opens != nil || staysInOneRow, metrics: metrics
     ) {
       if editing != nil || showsAttachmentsRow || customHeader.isPresent || questionRequest != nil || citing != nil {
         header
@@ -608,16 +609,25 @@ public struct PromptInputField: View {
   }
 
   /// Collapsed is the resting pill: nothing typed, nothing being edited, no question, not focused.
-  /// Attachments leave it resting; the style tucks them behind it. One that opens a larger composer
-  /// never leaves it.
+  /// Attachments leave it resting; the style tucks them behind it. Without a send button it is part of
+  /// a form, and keeps them in view. One that opens a larger composer never leaves it.
   private var isExpanded: Bool {
     guard opens == nil else { return false }
     #if os(macOS)
-    return true
+    return staysInOneRow == false || customHeader.isPresent || editing != nil || questionRequest != nil || citing != nil
+      || attachments.isEmpty == false
     #else
     return isFocused || isFullScreen || text.isEmpty == false || customHeader.isPresent
       || editing != nil || questionRequest != nil || citing != nil
-      || (attachments.isEmpty == false && surfaceFocusRequest == nil)
+      || (attachments.isEmpty == false && (surfaceFocusRequest == nil || chatTheme.composer.showsSend == false))
+    #endif
+  }
+
+  private var staysInOneRow: Bool {
+    #if os(macOS)
+    chatTheme.composer.staysInOneRow
+    #else
+    false
     #endif
   }
 
@@ -778,7 +788,7 @@ public struct PromptInputField: View {
             .font(.body)
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: isExpanded || chatTheme.composer.fill != nil ? .leading : .center)
+            .frame(maxWidth: .infinity, alignment: isExpanded || staysInOneRow || chatTheme.composer.fill != nil ? .leading : .center)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -845,16 +855,19 @@ public struct PromptInputField: View {
   #if os(macOS)
   /// Return presses the trailing button: send, update the message being edited, move on to the next
   /// question, or attach the quote. Nothing while a reply streams or dictation runs.
-  private func submitFromKeyboard() {
-    guard isDictating == false else { return }
+  /// Returns whether Return did something here. In a composer without a send button it is a new line.
+  private func submitFromKeyboard() -> Bool {
+    guard isDictating == false else { return true }
     switch trailingKind {
     case .stop:
       break
     case .commit:
       if sendEnabled { commitEdit() }
     case .send:
+      guard chatTheme.composer.showsSend || questionRequest != nil || citing != nil else { return false }
       if sendButtonIsEnabled { pressSend() }
     }
+    return true
   }
 
   /// Escape leaves a comment on a quote, then an edit. Returns whether it left one.
@@ -1036,7 +1049,9 @@ public struct PromptInputField: View {
   private var showsSendButton: Bool {
     guard isDictating == false else { return false }
     if questionRequest != nil, asksPlainly { return hasTypedAnswer || activeQuestion?.multiSelect == true }
-    if questionRequest != nil || citing != nil || sendEnabled { return true }
+    if questionRequest != nil || citing != nil { return true }
+    guard chatTheme.composer.showsSend else { return false }
+    if sendEnabled { return true }
     switch chatTheme.composer.emptySendVisibility {
     case .disabled?: return true
     case .hidden?: return false
@@ -1044,17 +1059,21 @@ public struct PromptInputField: View {
     }
   }
 
+  /// What the button that ends a dictation does with the words.
+  private var dictationOutcome: PromptInputDictationOutcome { chatTheme.composer.showsSend || questionRequest != nil ? .send : .insert }
+
   private var dictationPrompt: PromptInputDictationPrompt? {
     // The composer in front says it, when two on screen have the same draft.
     guard dictation.isHolding, dictation.isInFront(composerID) else { return nil }
-    return dictation.cancelsOnRelease ? .releaseToCancel : .releaseToSend
+    if dictation.cancelsOnRelease { return .releaseToCancel }
+    return dictationOutcome == .send ? .releaseToSend : nil
   }
 
   /// The microphone at rest, and send while recording: one control, so a finger held on the
   /// microphone keeps its press as it turns into send.
   private var dictationControl: some View {
     let cancels = dictation.cancelsOnRelease
-    let isSending = dictation.phase == .transcribing(.send)
+    let isSending = dictation.phase == .transcribing(dictationOutcome)
     return ZStack {
       Image(systemName: "mic")
         .font(.system(size: metrics.glyphSize, weight: .regular))
@@ -1069,7 +1088,7 @@ public struct PromptInputField: View {
         if isSending {
           PromptInputDictationSpinner()
         } else {
-          Image(systemName: "arrow.up")
+          Image(systemName: dictationOutcome == .send ? "arrow.up" : "checkmark")
             .dynamicTypeSize(.large)
             .frame(width: metrics.circleGlyphSize, height: metrics.circleGlyphSize)
         }
@@ -1086,9 +1105,9 @@ public struct PromptInputField: View {
     .contentShape(.circle)
     .gesture(micGesture)
     .accessibilityRepresentation {
-      Button(isDictating ? "Send" : "Dictate") {
+      Button(isDictating ? dictationOutcome == .send ? "Send" : "Finish dictation" : "Dictate") {
         if isDictating {
-          finishDictation(.send)
+          finishDictation(dictationOutcome)
         } else {
           beginDictation(holdable: false)
         }
@@ -1161,12 +1180,12 @@ public struct PromptInputField: View {
       if dictation.cancelsOnRelease {
         cancelDictation()
       } else {
-        finishDictation(.send)
+        finishDictation(dictationOutcome)
       }
     case .sending:
       // Like a button, sliding well off send lets go without sending.
       guard hypot(translation.width, translation.height) < 44 else { return }
-      finishDictation(.send)
+      finishDictation(dictationOutcome)
     case .ignored, nil:
       break
     }
@@ -1355,7 +1374,7 @@ public struct PromptInputField: View {
       if hasDictationFailed {
         dictationRetryButton
       } else {
-        if isDictating {
+        if isDictating, dictationOutcome == .send {
           dictationStopButton
         }
         if showsMicrophone || isDictating {
