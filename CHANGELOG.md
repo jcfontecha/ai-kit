@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recording is then there again in its next composer. `promptInputDictation(_:onEvent:)` tells an app's log each step,
   never the words.
 - One dictation records at a time, and the app's own sound settings come back after it.
+- `ChatTheme.ComposerTheme.showsSend`: `false` takes send away from a composer that is part of a larger form, whose own
+  buttons say what happens with the message. A dictation then ends with ✓ and goes in the field.
 - `ChatTheme.ComposerTheme.staysInOneRow`: the Mac's composer in one row, for a field that stands by itself over a page. It
   grows with the lines typed, and opens for attachments, a header, an edit, a question or a quote.
 - `promptInputOpens(_:)`: a composer that stays one row and stands for a larger one somewhere else, such as in a sheet. A tap

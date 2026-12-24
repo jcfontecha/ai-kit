@@ -1046,7 +1046,9 @@ public struct PromptInputField: View {
   private var showsSendButton: Bool {
     guard isDictating == false else { return false }
     if questionRequest != nil, asksPlainly { return hasTypedAnswer || activeQuestion?.multiSelect == true }
-    if questionRequest != nil || citing != nil || sendEnabled { return true }
+    if questionRequest != nil || citing != nil { return true }
+    guard chatTheme.composer.showsSend else { return false }
+    if sendEnabled { return true }
     switch chatTheme.composer.emptySendVisibility {
     case .disabled?: return true
     case .hidden?: return false
@@ -1054,17 +1056,21 @@ public struct PromptInputField: View {
     }
   }
 
+  /// What the button that ends a dictation does with the words.
+  private var dictationOutcome: PromptInputDictationOutcome { chatTheme.composer.showsSend || questionRequest != nil ? .send : .insert }
+
   private var dictationPrompt: PromptInputDictationPrompt? {
     // The composer in front says it, when two on screen have the same draft.
     guard dictation.isHolding, dictation.isInFront(composerID) else { return nil }
-    return dictation.cancelsOnRelease ? .releaseToCancel : .releaseToSend
+    if dictation.cancelsOnRelease { return .releaseToCancel }
+    return dictationOutcome == .send ? .releaseToSend : nil
   }
 
   /// The microphone at rest, and send while recording: one control, so a finger held on the
   /// microphone keeps its press as it turns into send.
   private var dictationControl: some View {
     let cancels = dictation.cancelsOnRelease
-    let isSending = dictation.phase == .transcribing(.send)
+    let isSending = dictation.phase == .transcribing(dictationOutcome)
     return ZStack {
       Image(systemName: "mic")
         .font(.system(size: metrics.glyphSize, weight: .regular))
@@ -1079,7 +1085,7 @@ public struct PromptInputField: View {
         if isSending {
           PromptInputDictationSpinner()
         } else {
-          Image(systemName: "arrow.up")
+          Image(systemName: dictationOutcome == .send ? "arrow.up" : "checkmark")
             .dynamicTypeSize(.large)
             .frame(width: metrics.circleGlyphSize, height: metrics.circleGlyphSize)
         }
@@ -1096,9 +1102,9 @@ public struct PromptInputField: View {
     .contentShape(.circle)
     .gesture(micGesture)
     .accessibilityRepresentation {
-      Button(isDictating ? "Send" : "Dictate") {
+      Button(isDictating ? dictationOutcome == .send ? "Send" : "Finish dictation" : "Dictate") {
         if isDictating {
-          finishDictation(.send)
+          finishDictation(dictationOutcome)
         } else {
           beginDictation(holdable: false)
         }
@@ -1171,12 +1177,12 @@ public struct PromptInputField: View {
       if dictation.cancelsOnRelease {
         cancelDictation()
       } else {
-        finishDictation(.send)
+        finishDictation(dictationOutcome)
       }
     case .sending:
       // Like a button, sliding well off send lets go without sending.
       guard hypot(translation.width, translation.height) < 44 else { return }
-      finishDictation(.send)
+      finishDictation(dictationOutcome)
     case .ignored, nil:
       break
     }
@@ -1365,7 +1371,7 @@ public struct PromptInputField: View {
       if hasDictationFailed {
         dictationRetryButton
       } else {
-        if isDictating {
+        if isDictating, dictationOutcome == .send {
           dictationStopButton
         }
         if showsMicrophone || isDictating {
