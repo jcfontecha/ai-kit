@@ -5,13 +5,17 @@ import SwiftUI
 public struct AskUserQuestion: Identifiable, Hashable, Sendable {
   public struct Option: Hashable, Sendable {
     /// What an answer names the option by. Its label, unless two can have the same.
-    public var id: String
+    public var id: String {
+      get { givenID ?? label }
+      set { givenID = newValue }
+    }
+    private var givenID: String?
     public var label: String
     public var description: String?
     /// Shown under the option in a monospaced block, such as a code sample or a layout sketch.
     public var preview: String?
     /// A picture of the answer, shown before its words. When every option has one, they are large, side by side and with
-    /// their words under them, and holding one shows all of it.
+    /// their words under them, and holding one shows all of it on iPhone and iPad.
     public var picture: URL?
     /// A few characters in the corner of a large picture, such as how long a clip is.
     public var pictureBadge: String?
@@ -30,7 +34,7 @@ public struct AskUserQuestion: Identifiable, Hashable, Sendable {
       pictureLabel: String? = nil,
       link: URL? = nil
     ) {
-      self.id = id ?? label
+      givenID = id
       self.label = label
       self.description = description
       self.preview = preview
@@ -231,8 +235,8 @@ struct PromptInputQuestionPanel: View {
   @Namespace private var selectionNamespace
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @State private var bodyHeight: CGFloat = 0
-  /// The questions none of whose pictures could be shown.
-  @State private var withoutPictures: Set<AskUserQuestion.ID> = []
+  /// The questions none of whose pictures could be shown, as they were asked: asked again, or with other pictures, they are tried again.
+  @State private var withoutPictures: Set<AskUserQuestionRequest> = []
 
   /// Past this the question and its options scroll inside the composer.
   private let maxBodyHeight: CGFloat = 340
@@ -284,6 +288,8 @@ struct PromptInputQuestionPanel: View {
   }
 
   private var textInset: CGFloat { chatTheme.composer.metrics.textInset }
+
+  private var asked: AskUserQuestionRequest { AskUserQuestionRequest(id: request.id, questions: [question]) }
 
   private var isPlain: Bool { chatTheme.composer.questionStyle == .plain }
 
@@ -376,14 +382,16 @@ struct PromptInputQuestionPanel: View {
       }
 
       // Large words have more room in the list, beside a small picture.
-      if question.isAnsweredWithPictures, dynamicTypeSize.isAccessibilitySize == false, withoutPictures.contains(question.id) == false {
+      if question.isAnsweredWithPictures, dynamicTypeSize.isAccessibilitySize == false, withoutPictures.contains(asked) == false {
         PromptInputQuestionPictures(
           question: question,
           picked: session.draft(for: question).selectedIDs,
           inset: textInset,
           onSelect: { onSelect(question, $0.id) },
-          onNoPictures: { withoutPictures.insert(question.id) }
+          onNoPictures: { [asked] in withoutPictures.insert(asked) }
         )
+        // Another picture or name for an answer starts over, so a tap never answers with one that isn't seen.
+        .id(question.options)
       } else {
         VStack(spacing: 2) {
           ForEach(question.options, id: \.id) { option in
@@ -398,7 +406,7 @@ struct PromptInputQuestionPanel: View {
 
   private func optionRow(_ option: AskUserQuestion.Option) -> some View {
     let isSelected = session.isSelected(option.id, in: question)
-    let picture = withoutPictures.contains(question.id) ? nil : option.picture
+    let picture = withoutPictures.contains(asked) ? nil : option.picture
     return Button {
       onSelect(question, option.id)
     } label: {
@@ -421,6 +429,7 @@ struct PromptInputQuestionPanel: View {
           Text(option.label)
             .font(isPlain ? .body : .callout.weight(.medium))
             .foregroundStyle(isPlain || isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.primary.opacity(0.8)))
+            .accessibilityLabel([option.label, picture == nil ? nil : option.pictureLabel].compactMap { $0 }.joined(separator: ", "))
           if let description = option.description, description != option.label {
             Text(description)
               .font(isPlain ? .subheadline : .footnote)

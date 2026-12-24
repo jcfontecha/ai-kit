@@ -2,9 +2,9 @@ import ImageIO
 import SwiftUI
 
 extension AskUserQuestion {
-  /// Every answer has a picture, so they are picked by it: side by side and large, instead of in a list.
+  /// Every answer has a picture, and no text of its own to show, so they are picked by it: side by side and large, instead of in a list.
   var isAnsweredWithPictures: Bool {
-    options.count > 1 && options.allSatisfy { $0.picture != nil }
+    options.count > 1 && options.allSatisfy { $0.picture != nil && $0.preview == nil }
   }
 }
 
@@ -47,6 +47,8 @@ struct PromptInputQuestionPictures: View {
   /// None of the pictures can be shown.
   let onNoPictures: () -> Void
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   /// What there is of each option's picture, by its id. Missing while it loads.
   @State private var pictures: [String: Loaded] = [:]
   @State private var room: CGFloat = 330
@@ -81,7 +83,7 @@ struct PromptInputQuestionPictures: View {
     .scrollIndicators(.hidden)
     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     .onGeometryChange(for: CGFloat.self) { [inset] in $0.size.width - inset * 2 } action: { room = $0 }
-    .task(id: question.options.map(\.picture)) { await load() }
+    .task { await load() }
   }
 
   private func load() async {
@@ -91,7 +93,7 @@ struct PromptInputQuestionPictures: View {
         group.addTask { (option.id, await Self.picture(at: url)) }
       }
       for await (id, picture) in group where Task.isCancelled == false {
-        withAnimation(.easeOut(duration: 0.2)) { pictures[id] = picture.map(Loaded.picture) ?? .failed }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { pictures[id] = picture.map(Loaded.picture) ?? .failed }
       }
     }
     if Task.isCancelled == false, question.options.allSatisfy({ pictures[$0.id]?.image == nil }) { onNoPictures() }
@@ -105,7 +107,7 @@ struct PromptInputQuestionPictures: View {
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,
       kCGImageSourceShouldCacheImmediately: true,
-      kCGImageSourceThumbnailMaxPixelSize: 1600,
+      kCGImageSourceThumbnailMaxPixelSize: 1200,
     ] as CFDictionary)
   }
 }

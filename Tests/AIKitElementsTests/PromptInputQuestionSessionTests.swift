@@ -91,6 +91,17 @@ final class PromptInputQuestionSessionTests: XCTestCase {
     XCTAssertFalse(question([nil, nil]).isAnsweredWithPictures)
     XCTAssertFalse(question(["file:///a.jpg"]).isAnsweredWithPictures)
     XCTAssertFalse(question([]).isAnsweredWithPictures)
+    // A code sample or a sketch needs the room of the list.
+    var drawn = question(["file:///a.jpg", "file:///b.jpg"])
+    drawn.options[0].preview = "[ title ]"
+    XCTAssertFalse(drawn.isAnsweredWithPictures)
+  }
+
+  func testAnOptionIsNamedByItsLabelUnlessItHasAnID() {
+    var plain = AskUserQuestion.Option("Red"), named = AskUserQuestion.Option("Red", id: "1")
+    plain.label = "Blue"
+    named.label = "Blue"
+    XCTAssertEqual([plain.id, named.id], ["Blue", "1"])
   }
 
   /// As two pictures found at the same place do.
