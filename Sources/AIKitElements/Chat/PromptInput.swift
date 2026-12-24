@@ -325,7 +325,8 @@ private func dismissKeyboard() {
 /// reply streams. Focused or holding text, it opens into two rows: the text on top, and `+`, the
 /// model picker, the accessories and send below. Long text adds a toggle that fills the screen.
 ///
-/// On macOS it is always open: the text on top, its row of controls below. Return sends; Shift-Return
+/// On macOS it is always open: the text on top, its row of controls below, unless the theme keeps it in one row
+/// (`ComposerTheme.staysInOneRow`). Return sends; Shift-Return
 /// and Option-Return start a new line; Escape leaves an edit or a comment on a quote.
 public struct PromptInputField: View {
   @Binding public var text: String
@@ -435,7 +436,7 @@ public struct PromptInputField: View {
 
   public var body: some View {
     PromptInputLayout(
-      isExpanded: isExpanded, fillsHeight: isFullScreen, isDictating: isDictating, startsAtEdge: opens != nil, metrics: metrics
+      isExpanded: isExpanded, fillsHeight: isFullScreen, isDictating: isDictating, startsAtEdge: opens != nil || staysInOneRow, metrics: metrics
     ) {
       if editing != nil || showsAttachmentsRow || customHeader.isPresent || questionRequest != nil || citing != nil {
         header
@@ -613,11 +614,20 @@ public struct PromptInputField: View {
   private var isExpanded: Bool {
     guard opens == nil else { return false }
     #if os(macOS)
-    return true
+    return staysInOneRow == false || customHeader.isPresent || editing != nil || questionRequest != nil || citing != nil
+      || attachments.isEmpty == false
     #else
     return isFocused || isFullScreen || text.isEmpty == false || customHeader.isPresent
       || editing != nil || questionRequest != nil || citing != nil
       || (attachments.isEmpty == false && surfaceFocusRequest == nil)
+    #endif
+  }
+
+  private var staysInOneRow: Bool {
+    #if os(macOS)
+    chatTheme.composer.staysInOneRow
+    #else
+    false
     #endif
   }
 
@@ -778,7 +788,7 @@ public struct PromptInputField: View {
             .font(.body)
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: isExpanded || chatTheme.composer.fill != nil ? .leading : .center)
+            .frame(maxWidth: .infinity, alignment: isExpanded || staysInOneRow || chatTheme.composer.fill != nil ? .leading : .center)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
