@@ -78,8 +78,9 @@ struct PromptInputQuestionPictures: View {
         }
       }
       .frame(minWidth: room)
+      // In the row itself: margins of the scroll view were gone once the pictures came in wider than the card.
+      .padding(.horizontal, inset)
     }
-    .contentMargins(.horizontal, inset, for: .scrollContent)
     .scrollIndicators(.hidden)
     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     .onGeometryChange(for: CGFloat.self) { [inset] in $0.size.width - inset * 2 } action: { room = $0 }
@@ -122,6 +123,7 @@ private struct PromptInputQuestionPicture: View {
   let onSelect: () -> Void
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var colorScheme
   @Environment(\.chatTheme) private var chatTheme
   @Environment(\.openURL) private var openURL
 
@@ -167,6 +169,10 @@ private struct PromptInputQuestionPicture: View {
     }
   }
 
+  /// The marks over a picture are plain black and white: `primary` and `background` let it through in a glass sheet.
+  private var ink: Color { colorScheme == .dark ? .white : .black }
+  private var paper: Color { colorScheme == .dark ? .black : .white }
+
   private var tile: some View {
     Color.primary.opacity(0.06)
       .overlay {
@@ -192,8 +198,8 @@ private struct PromptInputQuestionPicture: View {
       // The first line is the words' color and the second the composer's, so it is seen on any picture.
       .overlay {
         ZStack {
-          Self.shape.inset(by: 2.5).strokeBorder(chatTheme.composer.fill.map(AnyShapeStyle.init) ?? AnyShapeStyle(.background), lineWidth: 2)
-          Self.shape.strokeBorder(.primary, lineWidth: 2.5)
+          Self.shape.inset(by: 2.5).strokeBorder(chatTheme.composer.fill.map(AnyShapeStyle.init) ?? AnyShapeStyle(paper), lineWidth: 2)
+          Self.shape.strokeBorder(ink, lineWidth: 2.5)
         }
         .opacity(isPicked ? 1 : 0)
         .animation(.easeOut(duration: 0.08), value: isPicked)
@@ -204,10 +210,10 @@ private struct PromptInputQuestionPicture: View {
             .font(.system(size: 13, weight: .semibold))
             .monospacedDigit()
             .contentTransition(.numericText(value: Double(number)))
-            .foregroundStyle(.background)
+            .foregroundStyle(paper)
             .frame(minWidth: 24, minHeight: 24)
-            .background(.primary, in: .circle)
-            .overlay { Circle().strokeBorder(.background, lineWidth: 1.5) }
+            .background(ink, in: .circle)
+            .overlay { Circle().strokeBorder(paper, lineWidth: 1.5) }
             .padding(9)
             .accessibilityHidden(true)
             .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
