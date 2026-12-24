@@ -201,4 +201,11 @@ final class ConversationWorkLinesTests: XCTestCase {
     let waiting = tool("send", .approvalRequested(approvalID: "1"))
     XCTAssertEqual(shown([asked, reply([waiting])], .ready).messages.last?.parts, [.stepStart, waiting])
   }
+
+  func testTheTimeStandsThereFromTheFirstMinute() {
+    XCTAssertNil(WorkMinutes.label(59.9))
+    XCTAssertEqual(WorkMinutes.label(60), "1 min")
+    XCTAssertEqual(WorkMinutes.label(179), "2 min")
+    XCTAssertEqual(WorkMinutes.label(3_900), "1 hr, 5 min")
+  }
 }

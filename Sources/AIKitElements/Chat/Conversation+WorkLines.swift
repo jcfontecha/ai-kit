@@ -68,9 +68,10 @@ public extension View {
   /// Shows a turn's work as plain lines in the app's own words, for a chat whose people don't want to follow the tools.
   ///
   /// The lines are there from the moment a message is sent, each under the last, with a circular loader after the one
-  /// going on. The last four show. At the reply's first words they fold into the `Worked for …` header, which opens to
-  /// all of them. When a turn goes back to work after some words, its lines come below those words; the next words fold
-  /// everything before them. What isn't work or words, such as a `data-*` part, always stays in sight.
+  /// going on. The last four show. After a minute the time so far stands beside that one. At the reply's first words they
+  /// fold into the `Worked for …` header, which opens to all of them. When a turn goes back to work after some words, its
+  /// lines come below those words; the next words fold everything before them. What isn't work or words, such as a `data-*`
+  /// part, always stays in sight.
   ///
   /// Tool calls and reasoning aren't drawn themselves. Without this modifier a conversation draws them as
   /// `ChatTheme.Tool.defaultGrouping` says.
@@ -425,7 +426,7 @@ struct TurnWorkView: View {
 
   private var work: some View {
     ZStack(alignment: .topLeading) {
-      WorkLines(lines: turn.stretches[0] ?? [], isGoing: turn.going == 0, givesWayToHeader: turn.showsHeader)
+      WorkLines(lines: turn.stretches[0] ?? [], isGoing: turn.going == 0, givesWayToHeader: turn.showsHeader) { turn.duration(at: $0) }
       VerticalRevealLayout(progress: turn.showsHeader ? 1 : 0) {
         header.opacity(turn.showsHeader ? 1 : 0)
           .animation(.easeOut(duration: reduceMotion ? 0.2 : 0.28).delay(reduceMotion ? 0 : 0.1), value: turn.showsHeader)
@@ -457,7 +458,9 @@ struct LaterTurnWorkView: View {
 
   var body: some View {
     let isGoing = turn.going == place
-    TurnWorkRoom(top: isGoing ? TurnWorkMotion.gap : 0) { WorkLines(lines: turn.stretches[place] ?? [], isGoing: isGoing) }
+    TurnWorkRoom(top: isGoing ? TurnWorkMotion.gap : 0) {
+      WorkLines(lines: turn.stretches[place] ?? [], isGoing: isGoing) { turn.duration(at: $0) }
+    }
       .animation(reduceMotion ? nil : TurnWorkMotion.move, value: isGoing)
   }
 }
@@ -468,16 +471,19 @@ private struct WorkLines: View {
   let isGoing: Bool
   /// The header stands where they were, so they keep the room of one line for it.
   var givesWayToHeader = false
+  /// How long the turn has taken by then.
+  let taken: (Date) -> TimeInterval?
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
   @State private var isDrawn: Bool
   @State private var hasAppeared = false
 
-  init(lines: [ConversationWork.Line], isGoing: Bool, givesWayToHeader: Bool = false) {
+  init(lines: [ConversationWork.Line], isGoing: Bool, givesWayToHeader: Bool = false, taken: @escaping (Date) -> TimeInterval?) {
     self.lines = lines
     self.isGoing = isGoing
     self.givesWayToHeader = givesWayToHeader
+    self.taken = taken
     _isDrawn = State(initialValue: isGoing)
   }
 
@@ -494,7 +500,7 @@ private struct WorkLines: View {
         if isDrawn {
           // The one that has just left the top still fades.
           ForEach(Array(lines.enumerated().suffix(TurnWork.shownLines + 1)), id: \.offset) { index, line in
-            WorkLine(line: line, isCurrent: isGoing && index == lines.count - 1)
+            WorkLine(line: line, isCurrent: isGoing && index == lines.count - 1, taken: taken)
               .frame(height: lineHeight)
               .modifier(Entrance(isAnimated: hasAppeared, from: reduceMotion ? 0 : first > 0 ? pitch : 10))
               // Words that come while the line moves move with it.
@@ -559,6 +565,7 @@ private struct Entrance: ViewModifier {
 private struct WorkLine: View {
   let line: ConversationWork.Line
   let isCurrent: Bool
+  let taken: (Date) -> TimeInterval?
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -576,12 +583,42 @@ private struct WorkLine: View {
           .id(words)
           .transition(.opacity)
       }
-      if isCurrent { CircularLoader(size: 13).transition(.opacity) }
+      if isCurrent {
+        CircularLoader(size: 13).transition(.opacity)
+        WorkMinutes(taken: taken).transition(.opacity)
+      }
     }
     .font(.body)
     .foregroundStyle(isCurrent ? .primary : .secondary)
     .animation(TurnWorkMotion.fade, value: text)
     .animation(TurnWorkMotion.fade, value: isCurrent)
+  }
+}
+
+/// How long a turn has taken so far, once that is a minute: "2 min".
+struct WorkMinutes: View {
+  let taken: (Date) -> TimeInterval?
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  static func label(_ taken: TimeInterval) -> String? {
+    guard taken >= 60 else { return nil }
+    return Duration.seconds(taken).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated, fractionalPart: .hide(rounded: .down)))
+  }
+
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 1)) { timeline in
+      let label = taken(timeline.date).flatMap(Self.label)
+      ZStack {
+        if let label {
+          Text(label).monospacedDigit().lineLimit(1).fixedSize()
+            .contentTransition(reduceMotion ? .opacity : .numericText())
+            .transition(.opacity)
+        }
+      }
+      .foregroundStyle(.secondary)
+      .animation(TurnWorkMotion.fade, value: label)
+    }
   }
 }
 
