@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `PromptInputAttachment.Content.item(_:)`: something of the app's own goes with a message, such as a note or a saved page,
+  as a `ChatAttachedItem`: a card with its picture and name. In the conversation, `ConversationPicture.item` shows the
+  pictures that are of one item as one such card, and `onConversationItemOpen(_:)` opens it. Those are for the `.group`
+  arrangement.
 - A question whose every option has a `picture` is answered by the pictures: large and whole, side by side in a row that
   scrolls sideways when there are many, each with its words under it. Those of a `multiSelect` question are numbered in
   the order they are picked. Holding one shows all of it, and opens `link`, where it is from. `pictureBadge` stands in its

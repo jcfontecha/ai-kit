@@ -2,7 +2,83 @@ import AIKit
 import QuickLook
 import SwiftUI
 
-/// The pictures of a sent message as one block (`ChatTheme.PictureTheme.Arrangement.group`).
+/// What was attached to a sent message: a card for each item of the app's own, and the pictures of nothing else as one
+/// block (`ChatTheme.PictureTheme.Arrangement.group`).
+struct SentAttachments: View {
+  let attachments: [ChatFilePart]
+  let loadsLinks: Bool
+
+  @Environment(\.conversationPictures) private var pictures
+
+  var body: some View {
+    let (items, rest) = Self.sorted(attachments, by: pictures)
+    if !items.isEmpty {
+      VStack(alignment: .trailing, spacing: 6) {
+        ForEach(items, id: \.item.id) { SentItem(item: $0.item, picture: $0.picture, loadsLinks: loadsLinks) }
+      }
+    }
+    if !rest.isEmpty { SentPictures(attachments: rest, loadsLinks: loadsLinks) }
+  }
+
+  /// Each item once, with the first of its pictures, and the pictures that are of none.
+  static func sorted(
+    _ attachments: [ChatFilePart], by pictures: [URL: ConversationPicture]
+  ) -> (items: [(item: ChatAttachedItem, picture: ChatFilePart)], rest: [ChatFilePart]) {
+    var items: [(item: ChatAttachedItem, picture: ChatFilePart)] = [], rest: [ChatFilePart] = []
+    for attachment in attachments {
+      if case .url(let url) = attachment.data, let item = pictures[url]?.item {
+        if !items.contains(where: { $0.item.id == item.id }) { items.append((item, attachment)) }
+      } else {
+        rest.append(attachment)
+      }
+    }
+    return (items, rest)
+  }
+}
+
+/// An item of the app's own that went with a message.
+private struct SentItem: View {
+  let item: ChatAttachedItem
+  let picture: ChatFilePart
+  let loadsLinks: Bool
+
+  @Environment(\.conversationPictures) private var pictures
+  @Environment(\.conversationItemOpen) private var open
+  @Environment(\.chatTheme) private var theme
+  @Environment(\.colorScheme) private var scheme
+
+  private static let height: CGFloat = 64
+
+  var body: some View {
+    // As wide as its name, up to where that is cut.
+    ViewThatFits(in: .horizontal) {
+      card.fixedSize(horizontal: true, vertical: false)
+      card
+    }
+    .frame(maxWidth: 224, alignment: .trailing)
+  }
+
+  private var card: some View {
+    let facts: ConversationPicture = if case .url(let url) = picture.data { pictures[url] ?? .init() } else { .init() }
+    let side = Self.height - 2 * ChatAttachedItemLabel<EmptyView>.inset
+    return Button { open?(item.id) } label: {
+      ChatAttachedItemLabel(item: item, height: Self.height) {
+        SentPicture(
+          attachment: picture, size: CGSize(width: (side * 0.7).rounded(), height: side),
+          facts: .init(isFromTop: facts.isFromTop, copy: facts.copy ?? item.picture), more: 0, loadsLinks: loadsLinks)
+      }
+      .padding(.trailing, 14)
+      .frame(height: Self.height)
+      .background(theme.message.bubbleColor(in: scheme), in: .rect(cornerRadius: 13, style: .continuous))
+      .contentShape(.rect(cornerRadius: 13, style: .continuous))
+    }
+    .buttonStyle(.plain)
+    .allowsHitTesting(open != nil)
+    .accessibilityLabel(item.label)
+  }
+}
+
+/// The pictures of a sent message as one block.
 struct SentPictures: View {
   let attachments: [ChatFilePart]
   let loadsLinks: Bool
@@ -171,13 +247,17 @@ public struct ConversationPicture: Equatable, Sendable {
   public var clipLength: Double?
   /// Whether what doesn't fit is cut from its bottom, as for one with a title at its top, rather than evenly.
   public var isFromTop: Bool
+  /// What of the app's own the picture is of. The pictures of one item show as one card with its name, over the message's
+  /// other pictures. A tap on it is `onConversationItemOpen(_:)`'s.
+  public var item: ChatAttachedItem?
   /// The picture itself, small and upright, when the app has it at hand. It shows from the first moment, until the
   /// attachment has been read, and for good when that can't be.
   public var copy: CGImage?
 
-  public init(clipLength: Double? = nil, isFromTop: Bool = false, copy: CGImage? = nil) {
+  public init(clipLength: Double? = nil, isFromTop: Bool = false, item: ChatAttachedItem? = nil, copy: CGImage? = nil) {
     self.clipLength = clipLength
     self.isFromTop = isFromTop
+    self.item = item
     self.copy = copy
   }
 
@@ -189,7 +269,16 @@ private struct ConversationPicturesKey: EnvironmentKey {
   static let defaultValue: [URL: ConversationPicture] = [:]
 }
 
+private struct ConversationItemOpenKey: EnvironmentKey {
+  static let defaultValue: (@MainActor @Sendable (String) -> Void)? = nil
+}
+
 extension EnvironmentValues {
+  var conversationItemOpen: (@MainActor @Sendable (String) -> Void)? {
+    get { self[ConversationItemOpenKey.self] }
+    set { self[ConversationItemOpenKey.self] = newValue }
+  }
+
   var conversationPictures: [URL: ConversationPicture] {
     get { self[ConversationPicturesKey.self] }
     set { self[ConversationPicturesKey.self] = newValue }
@@ -197,6 +286,12 @@ extension EnvironmentValues {
 }
 
 public extension View {
+  /// Opens an item of the app's own that went with a message (`ConversationPicture.item`), by its ID. Without this its card
+  /// does nothing.
+  func onConversationItemOpen(_ open: (@MainActor @Sendable (_ item: String) -> Void)?) -> some View {
+    environment(\.conversationItemOpen, open)
+  }
+
   /// Says what the pictures of sent messages are, by their addresses, in the `.group` arrangement.
   func conversationPictures(_ pictures: [URL: ConversationPicture]) -> some View {
     environment(\.conversationPictures, pictures)

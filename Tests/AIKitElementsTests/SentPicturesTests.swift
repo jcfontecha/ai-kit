@@ -97,3 +97,20 @@ final class SentPicturesTests: XCTestCase {
     guard case .row = ChatTheme.standard.message.pictures.arrangement else { return XCTFail("A sent message's pictures stand in a row") }
   }
 }
+
+final class SentAttachmentsTests: XCTestCase {
+  func testThePicturesOfAnItemAreOneCardAndTheOthersStayABlock() throws {
+    let urls = try (0..<5).map { try XCTUnwrap(URL(string: "file:///\($0).jpg")) }
+    let note = ChatAttachedItem(id: "note 1", title: "Ferry"), page = ChatAttachedItem(id: "page 2", title: "Bread", detail: "Saved")
+    let pictures: [URL: ConversationPicture] = [urls[0]: .init(item: page), urls[1]: .init(item: page), urls[3]: .init(item: note), urls[4]: .init(clipLength: 3)]
+    let (items, rest) = SentAttachments.sorted(urls.map { ChatFilePart(data: .url($0), mediaType: "image/jpeg") }, by: pictures)
+    XCTAssertEqual(items.map(\.item), [page, note])
+    XCTAssertEqual(items.map(\.picture.data), [.url(urls[0]), .url(urls[3])])
+    XCTAssertEqual(rest.map(\.data), [.url(urls[2]), .url(urls[4])])
+  }
+
+  func testAnItemIsSaidByItsNameAndKind() {
+    XCTAssertEqual(PromptInputAttachmentChip(attachment: .init(.item(.init(id: "1", title: "Bread", detail: "Saved")))).accessibilityLabel, "Bread, Saved")
+    XCTAssertEqual(PromptInputAttachmentChip(attachment: .init(.item(.init(id: "1", title: "Bread")))).accessibilityLabel, "Bread")
+  }
+}

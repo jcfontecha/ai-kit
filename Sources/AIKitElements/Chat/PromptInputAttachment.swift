@@ -17,12 +17,13 @@ public struct PromptInputQuote: Equatable, Hashable, Sendable {
   }
 }
 
-/// Something attached to the composer's next message: a file, or a quote cited from the
-/// conversation with the person's comment on it.
+/// Something attached to the composer's next message: a file, a quote cited from the
+/// conversation with the person's comment on it, or something of the app's own.
 public struct PromptInputAttachment: Identifiable, Equatable, Sendable {
   public enum Content: Equatable, Sendable {
     case file(ChatFilePart)
     case quote(PromptInputQuote)
+    case item(ChatAttachedItem)
   }
 
   public var id: UUID
@@ -47,6 +48,12 @@ public struct PromptInputAttachment: Identifiable, Equatable, Sendable {
     return file
   }
 
+  /// The app's own thing, if this is one.
+  public var item: ChatAttachedItem? {
+    guard case let .item(item) = content else { return nil }
+    return item
+  }
+
   /// The quote and its comment, if this is a quote.
   public var quote: PromptInputQuote? {
     guard case let .quote(quote) = content else { return nil }
@@ -56,8 +63,8 @@ public struct PromptInputAttachment: Identifiable, Equatable, Sendable {
 
 // MARK: - Chip
 
-/// An attachment as the composer shows it: a photo as its thumbnail, a quote or any other file on a
-/// rounded card. The open composer lays these out in its header with a remove button; at rest it
+/// An attachment as the composer shows it: a photo as its thumbnail, and a quote, an app's item or any other file
+/// on a rounded card. The open composer lays these out in its header with a remove button; at rest it
 /// tucks smaller, opaque copies of them behind its top edge.
 struct PromptInputAttachmentChip: View {
   let attachment: PromptInputAttachment
@@ -82,6 +89,9 @@ struct PromptInputAttachmentChip: View {
     showsThumbnail(attachment) ? height : cardWidth
   }
 
+  /// An item's card is as tall as the pictures beside it.
+  private var contentHeight: CGFloat { Self.showsThumbnail(attachment) || attachment.item != nil ? pictures.height : Self.height }
+
   private static func showsThumbnail(_ attachment: PromptInputAttachment) -> Bool {
     attachment.file?.mediaType?.hasPrefix("image/") == true
   }
@@ -100,7 +110,7 @@ struct PromptInputAttachmentChip: View {
       content
         .frame(
           width: Self.showsThumbnail(attachment) ? nil : Self.cardWidth,
-          height: Self.showsThumbnail(attachment) ? pictures.height : Self.height
+          height: contentHeight
         )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
@@ -167,6 +177,13 @@ struct PromptInputAttachmentChip: View {
         }
         .fixedSize(horizontal: false, vertical: true)
       }
+    case .item(let item):
+      ChatAttachedItemLabel(item: item, height: contentHeight) {
+        if let picture = item.picture { Image(decorative: picture, scale: 1).resizable().scaledToFill() }
+      }
+      .padding(.trailing, onRemove == nil ? 10 : 24)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+      .background(fill, in: shape)
     }
   }
 
@@ -214,12 +231,13 @@ struct PromptInputAttachmentChip: View {
     return quote.comment.isEmpty ? "Quote: \(quote.text)" : "Quote: \(quote.text). Your comment: \(quote.comment)"
   }
 
-  /// "Photo", the file's name, or "Quote".
+  /// "Photo", the file's name, "Quote", or what the item is.
   private var name: String {
     switch attachment.content {
     case .file where Self.showsThumbnail(attachment): "Photo"
     case .file(let file): file.filename ?? "File"
     case .quote: "Quote"
+    case .item(let item): item.label
     }
   }
 }
