@@ -15,17 +15,16 @@ struct PromptInputQuestionPictureRow: Equatable {
   /// A picture that isn't there yet, or never comes.
   static let unknownRatio: CGFloat = 3 / 4
   private static let ratios: ClosedRange<CGFloat> = 9 / 16...4 / 3
-  private static let heights: ClosedRange<CGFloat> = 130...200
   private static let scrollingHeight: CGFloat = 150
 
   let height: CGFloat
   let widths: [CGFloat]
 
   /// Two or three share the room there is. More, or ones that would come out too low, go on past its edge.
-  init(ratios: [CGFloat?], room: CGFloat) {
+  init(ratios: [CGFloat?], room: CGFloat, heights: ClosedRange<CGFloat> = ChatTheme.ComposerTheme().questionPictureHeights) {
     let ratios = ratios.map { ($0 ?? Self.unknownRatio).clamped(to: Self.ratios) }
     let shared = (room - Self.spacing * CGFloat(ratios.count - 1)) / max(ratios.reduce(0, +), .ulpOfOne)
-    let height = ratios.count <= 3 && shared >= Self.heights.lowerBound ? min(shared, Self.heights.upperBound) : Self.scrollingHeight
+    let height = ratios.count <= 3 && shared >= heights.lowerBound ? min(shared, heights.upperBound) : Self.scrollingHeight.clamped(to: heights)
     self.height = height
     widths = ratios.map { $0 * height }
   }
@@ -48,6 +47,7 @@ struct PromptInputQuestionPictures: View {
   let onNoPictures: () -> Void
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.chatTheme) private var chatTheme
 
   /// What there is of each option's picture, by its id. Missing while it loads.
   @State private var pictures: [String: Loaded] = [:]
@@ -62,7 +62,8 @@ struct PromptInputQuestionPictures: View {
 
   var body: some View {
     let row = PromptInputQuestionPictureRow(
-      ratios: question.options.map { pictures[$0.id]?.image.map { CGFloat($0.width) / CGFloat($0.height) } }, room: room
+      ratios: question.options.map { pictures[$0.id]?.image.map { CGFloat($0.width) / CGFloat($0.height) } },
+      room: room, heights: chatTheme.composer.questionPictureHeights
     )
     ScrollView(.horizontal) {
       HStack(alignment: .top, spacing: PromptInputQuestionPictureRow.spacing) {

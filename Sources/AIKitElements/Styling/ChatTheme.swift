@@ -155,6 +155,8 @@ public struct ChatTheme: Sendable {
     public var surface: Surface
     public var size: Size
     public var questionStyle: QuestionStyle
+    /// The heights at which picture answers can share one row before it scrolls.
+    public var questionPictureHeights: ClosedRange<CGFloat>
     public var sendButton: ControlTheme?
     public var addButton: AddButtonTheme?
     /// Tints the composer's glass.
@@ -192,11 +194,13 @@ public struct ChatTheme: Sendable {
       emptySendVisibility: ControlVisibility? = nil,
       showsSend: Bool = true,
       staysInOneRow: Bool = false,
-      cursorColor: Color? = nil
+      cursorColor: Color? = nil,
+      questionPictureHeights: ClosedRange<CGFloat> = 130...200
     ) {
       self.surface = surface
       self.size = size
       self.questionStyle = questionStyle
+      self.questionPictureHeights = questionPictureHeights
       self.sendButton = sendButton
       self.addButton = addButton
       self.surfaceTint = surfaceTint

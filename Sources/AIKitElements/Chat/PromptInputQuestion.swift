@@ -94,25 +94,77 @@ public struct AskUserQuestionRequest: Identifiable, Hashable, Sendable {
   }
 }
 
+/// Keep this value above a transient composer to restore partial answers when it reopens.
+/// Each prompt input draft and question request has its own session.
+public struct PromptInputQuestionDrafts {
+  struct Key: Hashable {
+    let draftID: AnyHashable?
+    let requestID: String
+  }
+
+  private var sessions: [Key: PromptInputQuestionSession] = [:]
+
+  public init() {}
+
+  subscript(key: Key) -> PromptInputQuestionSession {
+    get { sessions[key] ?? PromptInputQuestionSession(requestID: key.requestID) }
+    set { sessions[key] = newValue }
+  }
+
+  mutating func remove(_ key: Key) { sessions[key] = nil }
+}
+
+/// Where VoiceOver goes as a question comes and goes.
+enum PromptInputVoiceOverTarget: Hashable {
+  /// One question of a request.
+  case question(PromptInputQuestionDrafts.Key, String)
+  case field
+
+  /// - Parameters:
+  ///   - closed: The question that was on screen.
+  ///   - shown: The one there is now.
+  ///   - draftID: The draft in the composer now. A question that left with its draft wasn't closed, and moves nothing.
+  static func after(_ closed: Self?, shown: Self?, draftID: AnyHashable?) -> Self? {
+    if let shown { return shown }
+    guard case .question(let key, _) = closed, key.draftID == draftID else { return nil }
+    return .field
+  }
+}
+
+public enum PromptInputQuestionShortcuts: Sendable {
+  /// While the question has focus on macOS, 1–9 pick an option and Return advances.
+  case numbers
+}
+
 public extension View {
+  func promptInputQuestionShortcuts(_ shortcuts: PromptInputQuestionShortcuts?) -> some View {
+    environment(\.promptInputQuestionShortcuts, shortcuts)
+  }
+
   /// Turns the composer into the answer sheet for `request` while it's non-nil: the question and
   /// its options open above the text field, the text field takes a typed answer, and send becomes
   /// Next, then Submit. `onSubmit` gets every answer keyed by question id. With `onDismiss`, the
   /// request can be closed without answering.
+  ///
+  /// With `drafts`, partial answers outlive the composer, and VoiceOver moves to the question as it
+  /// opens and to the text field as it closes. The question is a heading to it. The keyboard focus
+  /// stays where it is.
   func promptInputQuestion(
     _ request: AskUserQuestionRequest?,
+    drafts: Binding<PromptInputQuestionDrafts>? = nil,
     onSubmit: @escaping ([String: AskUserQuestion.Answer]) -> Void,
     onDismiss: (() -> Void)? = nil
   ) -> some View {
     environment(
       \.promptInputQuestion,
-      PromptInputQuestionStore(request: request, onSubmit: onSubmit, onDismiss: onDismiss)
+      PromptInputQuestionStore(request: request, drafts: drafts, onSubmit: onSubmit, onDismiss: onDismiss)
     )
   }
 }
 
 struct PromptInputQuestionStore: @unchecked Sendable {
   var request: AskUserQuestionRequest?
+  var drafts: Binding<PromptInputQuestionDrafts>?
   var onSubmit: ([String: AskUserQuestion.Answer]) -> Void = { _ in }
   var onDismiss: (() -> Void)?
 
@@ -128,6 +180,8 @@ private struct PromptInputQuestionKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+  @Entry var promptInputQuestionShortcuts: PromptInputQuestionShortcuts? = nil
+
   var promptInputQuestion: PromptInputQuestionStore {
     get { self[PromptInputQuestionKey.self] }
     set { self[PromptInputQuestionKey.self] = newValue }
@@ -229,9 +283,17 @@ struct PromptInputQuestionPanel: View {
   let onSelect: (AskUserQuestion, String) -> Void
   let onToggleCollapsed: () -> Void
   let onDismiss: (() -> Void)?
+  let onAdvance: () -> Void
+  let voiceOver: AccessibilityFocusState<PromptInputVoiceOverTarget?>.Binding
+  let key: PromptInputQuestionDrafts.Key
+
+  #if os(macOS)
+  @Environment(\.promptInputQuestionShortcuts) private var shortcuts
+  #endif
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.chatTheme) private var chatTheme
+  @Environment(\.promptInputQuestion) private var questionStore
   @Namespace private var selectionNamespace
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @State private var bodyHeight: CGFloat = 0
@@ -260,7 +322,7 @@ struct PromptInputQuestionPanel: View {
           // Measured heights land outside the change that caused them, so they animate themselves:
           // the composer grows open on arrival and eases between questions of different heights.
           .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            withAnimation(.smooth(duration: 0.4)) { bodyHeight = height }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) { bodyHeight = height }
           }
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -268,10 +330,24 @@ struct PromptInputQuestionPanel: View {
         .frame(height: min(bodyHeight, maxBodyHeight))
         // Out to the composer's edges, which a row of pictures scrolls to.
         .padding(.horizontal, -textInset)
-        .transition(.opacity.combined(with: .blurred))
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .blurred))
       }
     }
     .padding(.bottom, session.isCollapsed ? 0 : 4)
+    #if os(macOS)
+    // Only this subtree, never the neighboring text editor or another window.
+    .focusable(shortcuts == .numbers && !session.isCollapsed)
+    .onKeyPress(phases: .down) { press in
+      guard shortcuts == .numbers, !session.isCollapsed, press.modifiers.isEmpty else { return .ignored }
+      if press.key == .return {
+        onAdvance()
+        return .handled
+      }
+      guard let number = Int(press.characters), (1...9).contains(number), number <= question.options.count else { return .ignored }
+      onSelect(question, question.options[number - 1].id)
+      return .handled
+    }
+    #endif
   }
 
   /// The next question drifts in from the side it's on as the last one drifts out the other way.
@@ -289,6 +365,9 @@ struct PromptInputQuestionPanel: View {
 
   private var textInset: CGFloat { chatTheme.composer.metrics.textInset }
 
+  /// A heading, for a host that keeps its drafts.
+  private var questionTraits: AccessibilityTraits { questionStore.drafts == nil ? [] : .isHeader }
+
   private var asked: AskUserQuestionRequest { AskUserQuestionRequest(id: request.id, questions: [question]) }
 
   private var isPlain: Bool { chatTheme.composer.questionStyle == .plain }
@@ -303,6 +382,8 @@ struct PromptInputQuestionPanel: View {
         .foregroundStyle(.primary)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityFocused(voiceOver, equals: .question(key, question.id))
+        .accessibilityAddTraits(questionTraits)
       if let onDismiss {
         Button(action: onDismiss) {
           Image(systemName: "xmark")
@@ -339,7 +420,7 @@ struct PromptInputQuestionPanel: View {
               .font(.footnote)
               .monospacedDigit()
               .foregroundStyle(.tertiary)
-              .contentTransition(.numericText(value: Double(session.index)))
+              .contentTransition(reduceMotion ? .opacity : .numericText(value: Double(session.index)))
           }
           Image(systemName: "chevron.down")
             .font(.system(size: 11, weight: .semibold))
@@ -378,6 +459,8 @@ struct PromptInputQuestionPanel: View {
           .foregroundStyle(.primary)
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
+          .accessibilityFocused(voiceOver, equals: .question(key, question.id))
+          .accessibilityAddTraits(questionTraits)
           .padding(.horizontal, textInset)
       }
 
@@ -415,7 +498,7 @@ struct PromptInputQuestionPanel: View {
           Image(systemName: indicatorSymbol(isSelected: isSelected))
             .font(.body)
             .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
-            .contentTransition(.symbolEffect(.replace.downUp))
+            .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace.downUp))
             .frame(width: 20)
         }
         if let picture {
