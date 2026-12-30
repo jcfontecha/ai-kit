@@ -14,8 +14,10 @@ struct PromptInputMacTextView: NSViewRepresentable {
   let maxVisibleLines: Int
   /// Changes when `text` is bound to a different value, such as a question's typed answer in place of
   /// the draft, so the view takes the new text even mid-edit.
-  let textSource: String
+  let textSource: PromptInputTextSource
   let focusRequestToken: FocusRequestToken
+  /// Goes up for VoiceOver to come to the field, which doesn't take the keyboard.
+  let voiceOverRequestID: Int
   let onPasteImages: (([NSImage]) -> Void)?
   let onEditingChanged: (Bool) -> Void
   /// Returns whether it took the Return. Otherwise it is a new line.
@@ -54,6 +56,7 @@ struct PromptInputMacTextView: NSViewRepresentable {
     scrollView.documentView = textView
 
     context.coordinator.lastTextSource = textSource
+    context.coordinator.lastVoiceOverRequestID = voiceOverRequestID
     configure(textView, context: context)
     return scrollView
   }
@@ -83,6 +86,14 @@ struct PromptInputMacTextView: NSViewRepresentable {
         textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
       }
     }
+
+    if voiceOverRequestID != coordinator.lastVoiceOverRequestID {
+      coordinator.lastVoiceOverRequestID = voiceOverRequestID
+      DispatchQueue.main.async {
+        guard let window = textView.window else { return }
+        NSAccessibility.post(element: window, notification: .layoutChanged, userInfo: [.uiElements: [textView]])
+      }
+    }
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
@@ -107,7 +118,8 @@ struct PromptInputMacTextView: NSViewRepresentable {
     var onSubmit: () -> Bool = { true }
     var onCancel: () -> Bool = { false }
     var lastFocusRequestToken = FocusRequestToken(external: 0, internal: 0)
-    var lastTextSource = ""
+    var lastVoiceOverRequestID = 0
+    var lastTextSource: PromptInputTextSource?
     let measurer = Measurer()
     /// The field's own: text replaced from outside (a send, a question's answer) drops only its history.
     private let undoManager = UndoManager()

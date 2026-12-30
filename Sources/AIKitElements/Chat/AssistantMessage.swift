@@ -239,9 +239,16 @@ private struct ToolIconResolverStore: @unchecked Sendable {
 
 /// Distinguishes "unset in environment" (inherit `chatTheme.tool.defaultGrouping`)
 /// from an explicit `.assistantMessageToolGrouping(nil)` override.
-private enum ToolGroupingOverride: Sendable {
+enum ToolGroupingOverride: Sendable {
   case inheritTheme
   case explicit(ToolGrouping?)
+
+  func resolve(in theme: ChatTheme) -> ToolGrouping? {
+    switch self {
+    case .inheritTheme: theme.tool.defaultGrouping
+    case .explicit(let grouping): grouping
+    }
+  }
 }
 
 private struct AssistantMessageToolRenderersKey: EnvironmentKey {
@@ -334,7 +341,7 @@ extension EnvironmentValues {
     set { self[AssistantMessageDefaultToolStatusStringsKey.self] = newValue }
   }
 
-  fileprivate var assistantMessageToolGroupingOverride: ToolGroupingOverride {
+  var assistantMessageToolGroupingOverride: ToolGroupingOverride {
     get { self[AssistantMessageToolGroupingKey.self] }
     set { self[AssistantMessageToolGroupingKey.self] = newValue }
   }
@@ -623,12 +630,11 @@ public struct AssistantMessage: View {
   }
 
   private var resolvedToolGrouping: (grouping: ToolGrouping?, isAutomatic: Bool) {
-    switch environmentToolGroupingOverride {
-    case .inheritTheme:
-      return (chatTheme.tool.defaultGrouping, true)
-    case .explicit(let grouping):
-      return (grouping, false)
-    }
+    // The compact disclosure already folded the work. A second fold would swallow its header and answer parts.
+    if turnWork?.style == .oneLine { return (nil, false) }
+    let grouping = environmentToolGroupingOverride.resolve(in: chatTheme)
+    if case .inheritTheme = environmentToolGroupingOverride { return (grouping, true) }
+    return (grouping, false)
   }
 
   public var body: some View {

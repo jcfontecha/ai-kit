@@ -129,6 +129,46 @@ final class PromptInputQuestionSessionTests: XCTestCase {
     XCTAssertEqual(mixed.widths.reduce(0, +) + 16, 330, accuracy: 0.01)
   }
 
+  func testQuestionDraftsSurviveRecreationButNeverCrossRequestsOrDrafts() {
+    var drafts = PromptInputQuestionDrafts()
+    let key = PromptInputQuestionDrafts.Key(draftID: "one", requestID: "ask")
+    var session = drafts[key]
+    _ = session.toggle("macOS", in: multi)
+    _ = session.toggle("iOS", in: multi)
+    session.index = 1
+    session.setCustomAnswer("  unfinished ", for: single)
+    drafts[key] = session
+    XCTAssertEqual(drafts[key].index, 1)
+    XCTAssertEqual(drafts[key].draft(for: single).customAnswer, "  unfinished ")
+    XCTAssertEqual(drafts[key].answers(for: [multi, single]), ["targets": .options(["macOS", "iOS"]), "store": .text("unfinished")])
+    XCTAssertTrue(drafts[.init(draftID: "two", requestID: "ask")].drafts.isEmpty)
+    XCTAssertTrue(drafts[.init(draftID: "one", requestID: "other")].drafts.isEmpty)
+    drafts.remove(key)
+    XCTAssertTrue(drafts[key].drafts.isEmpty)
+  }
+
+  func testVoiceOverGoesToTheQuestionAndBackToTheFieldOfTheSameDraft() {
+    let first = PromptInputVoiceOverTarget.question(.init(draftID: "one", requestID: "ask"), "targets")
+    let next = PromptInputVoiceOverTarget.question(.init(draftID: "one", requestID: "ask"), "store")
+    XCTAssertEqual(PromptInputVoiceOverTarget.after(nil, shown: first, draftID: "one"), first)
+    XCTAssertEqual(PromptInputVoiceOverTarget.after(first, shown: next, draftID: "one"), next)
+    XCTAssertEqual(PromptInputVoiceOverTarget.after(next, shown: nil, draftID: "one"), .field)
+    // Another conversation came in its place.
+    XCTAssertNil(PromptInputVoiceOverTarget.after(first, shown: nil, draftID: "two"))
+    XCTAssertNil(PromptInputVoiceOverTarget.after(nil, shown: nil, draftID: "one"))
+  }
+
+  func testNarrowPictureRowsOptInWithoutChangingScrollingDefaults() {
+    let ratios: [CGFloat?] = [0.75, 0.75, 0.75]
+    XCTAssertEqual(ChatTheme.ComposerTheme().questionPictureHeights, 130...200)
+    for room: CGFloat in [256, 304, 320] {
+      let row = PromptInputQuestionPictureRow(ratios: ratios, room: room, heights: 96...200)
+      XCTAssertEqual(row.widths.reduce(0, +) + 16, room, accuracy: 0.01)
+    }
+    XCTAssertEqual(PromptInputQuestionPictureRow(ratios: ratios, room: 256).height, 150)
+    XCTAssertEqual(PromptInputQuestionPictureRow(ratios: ratios, room: 200, heights: 96...120).height, 120)
+  }
+
   func testMoreOrWiderPicturesScroll() {
     XCTAssertEqual(PromptInputQuestionPictureRow(ratios: Array(repeating: 3 / 4, count: 4), room: 330).height, 150)
     let wide = PromptInputQuestionPictureRow(ratios: [16 / 9, 4 / 3, 1], room: 330)

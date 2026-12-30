@@ -10,6 +10,13 @@ import UIKit
 public typealias PlatformImage = UIImage
 #endif
 
+/// A change of binding must replace the native editor's text even during an active composition.
+enum PromptInputTextSource: Equatable {
+  case draft(Int)
+  case citation(UUID)
+  case question(PromptInputQuestionDrafts.Key, String, Int)
+}
+
 struct FocusRequestToken: Hashable {
   var external: Int
   var `internal`: Int
@@ -28,8 +35,10 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
   let fillsHeight: Bool
   /// Changes when `text` is bound to a different value, such as a question's typed answer in place
   /// of the draft, so the view takes the new text even mid-edit.
-  let textSource: String
+  let textSource: PromptInputTextSource
   let focusRequestToken: FocusRequestToken
+  /// Goes up for VoiceOver to come to the field, which doesn't start editing.
+  let voiceOverRequestID: Int
   /// Off, touches pass through to the glass behind, which opens the field when tapped.
   let acceptsTouches: Bool
   let onPasteImages: (([UIImage]) -> Void)?
@@ -67,7 +76,7 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
 
     context.coordinator.lastTextViewText = view.text
     context.coordinator.lastTextSource = textSource
-    context.coordinator.updateHeight(for: view)
+    context.coordinator.lastVoiceOverRequestID = voiceOverRequestID
     return view
   }
 
@@ -111,9 +120,10 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
 
     context.coordinator.fillsHeight = fillsHeight
     context.coordinator.maxVisibleLines = maxVisibleLines
-    context.coordinator.updateHeight(for: uiView)
-    DispatchQueue.main.async {
-      context.coordinator.updateHeight(for: uiView)
+    // Measuring publishes both heights to SwiftUI. Wait for this update to finish and the field to take its width.
+    DispatchQueue.main.async { [weak coordinator = context.coordinator, weak uiView] in
+      guard let uiView else { return }
+      coordinator?.updateHeight(for: uiView)
     }
 
     if focusRequestToken.shouldFocus, focusRequestToken != context.coordinator.lastFocusRequestToken {
@@ -126,6 +136,14 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
         guard uiView.isFirstResponder == false else { return }
         uiView.becomeFirstResponder()
         uiView.selectedRange = NSRange(location: (uiView.text as NSString).length, length: 0)
+      }
+    }
+
+    if voiceOverRequestID != context.coordinator.lastVoiceOverRequestID {
+      context.coordinator.lastVoiceOverRequestID = voiceOverRequestID
+      DispatchQueue.main.async {
+        guard uiView.window != nil else { return }
+        UIAccessibility.post(notification: .layoutChanged, argument: uiView)
       }
     }
   }
@@ -155,8 +173,9 @@ private struct PromptInputiOSTextField: UIViewRepresentable {
     let onEditingChanged: ((Bool) -> Void)?
     var lastProposedWidth: CGFloat = 0
     var lastFocusRequestToken: FocusRequestToken = .init(external: 0, internal: 0)
+    var lastVoiceOverRequestID = 0
     var lastTextViewText: String = ""
-    var lastTextSource: String = ""
+    var lastTextSource: PromptInputTextSource?
     private var pendingCaretAfterNewline: NSRange?
 
     init(
@@ -342,6 +361,7 @@ public struct PromptInputField: View {
   public var onStop: () -> Void
 
   @Environment(\.promptInputSurfaceFocusRequest) private var surfaceFocusRequest
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.chatSheetDetentSelection) private var chatSheetDetentSelection
   @Environment(\.chatSheetSupportedDetents) private var chatSheetSupportedDetents
@@ -374,9 +394,12 @@ public struct PromptInputField: View {
   @State private var focusTask: Task<Void, Never>?
   @State private var isFocused: Bool = false
   @State private var isFullScreen: Bool = false
-  @State private var questionSession = PromptInputQuestionSession()
+  @State private var localQuestionSession = PromptInputQuestionSession()
   @State private var questionAutoAdvanceTask: Task<Void, Never>?
   @State private var questionSelectionCount = 0
+  @AccessibilityFocusState private var voiceOver: PromptInputVoiceOverTarget?
+  @State private var voiceOverRequestID = 0
+  @State private var voiceOverTask: Task<Void, Never>?
   /// For a draft without a name.
   @State private var ownDictation = PromptInputDictation()
   @State private var composerID = UUID()
@@ -499,6 +522,12 @@ public struct PromptInputField: View {
     .animation(.smooth(duration: 0.4), value: questionRequest?.id)
     .animation(.smooth(duration: 0.3), value: citing?.id)
     .animation(.snappy(duration: 0.2), value: dictation.cancelsOnRelease)
+    .transaction { transaction in
+      if reduceMotion {
+        transaction.animation = nil
+        transaction.disablesAnimations = true
+      }
+    }
     .sensoryFeedback(.selection, trigger: questionSelectionCount)
     .sensoryFeedback(.impact(weight: .medium), trigger: dictationStarts)
     .sensoryFeedback(.selection, trigger: dictation.cancelsOnRelease) { _, _ in dictation.isHolding }
@@ -542,11 +571,14 @@ public struct PromptInputField: View {
       guard isFieldDisabled == false else { return }
       internalFocusRequestID += 1
     }
-    .onChange(of: questionRequest?.id, initial: true) { _, newID in
+    .onChange(of: questionKey, initial: true) { _, key in
       questionAutoAdvanceTask?.cancel()
-      questionSession = PromptInputQuestionSession(requestID: newID)
+      localQuestionSession = PromptInputQuestionSession(requestID: key?.requestID)
       // A question takes the composer: a comment half written gives way to it.
-      if newID != nil { citing = nil }
+      if key != nil { citing = nil }
+    }
+    .onChange(of: voiceOverQuestion, initial: true) { old, new in
+      moveVoiceOver(to: .after(old, shown: new, draftID: draftID))
     }
     .onChange(of: citeRequest?.id) { _, _ in
       guard let citeRequest else { return }
@@ -581,6 +613,7 @@ public struct PromptInputField: View {
     }
     .onDisappear {
       questionAutoAdvanceTask?.cancel()
+      voiceOverTask?.cancel()
       holdTask?.cancel()
       permissionTask?.cancel()
       dictation.disappeared(composerID)
@@ -674,7 +707,7 @@ public struct PromptInputField: View {
 
   private var header: some View {
     VStack(alignment: .leading, spacing: 10) {
-      if let questionRequest {
+      if let questionRequest, let questionKey {
         PromptInputQuestionPanel(
           request: questionRequest,
           session: questionSession,
@@ -682,7 +715,15 @@ public struct PromptInputField: View {
           onToggleCollapsed: {
             withAnimation(.smooth(duration: 0.35)) { questionSession.isCollapsed.toggle() }
           },
-          onDismiss: questionStore.onDismiss
+          onDismiss: questionStore.onDismiss.map { dismiss in
+            {
+              clearQuestionDraft()
+              dismiss()
+            }
+          },
+          onAdvance: advanceQuestion,
+          voiceOver: $voiceOver,
+          key: questionKey
         )
         .transition(questionPanelTransition)
       }
@@ -809,6 +850,7 @@ public struct PromptInputField: View {
       fillsHeight: isFullScreen,
       textSource: fieldTextSource,
       focusRequestToken: resolvedFocusRequestToken,
+      voiceOverRequestID: voiceOverRequestID,
       acceptsTouches: isExpanded || surfaceFocusRequest == nil,
       onPasteImages: onPasteImages,
       onEditingChanged: { isEditing in
@@ -834,6 +876,7 @@ public struct PromptInputField: View {
       maxVisibleLines: 10,
       textSource: fieldTextSource,
       focusRequestToken: resolvedFocusRequestToken,
+      voiceOverRequestID: voiceOverRequestID,
       onPasteImages: onPasteImages,
       onEditingChanged: { isFocused = $0 },
       onSubmit: submitFromKeyboard,
@@ -846,10 +889,10 @@ public struct PromptInputField: View {
 
   /// Which text the field is bound to: a question's answer, a comment on a quote, or the draft. A new
   /// value replaces the field's text even mid-edit.
-  private var fieldTextSource: String {
-    activeQuestion.map { "question:\(questionRequest?.id ?? ""):\($0.id):\(dictationInsertions)" }
-      ?? citing.map { "cite:\($0.id)" }
-      ?? "draft:\(dictationInsertions)"
+  private var fieldTextSource: PromptInputTextSource {
+    if let questionKey, let activeQuestion { return .question(questionKey, activeQuestion.id, dictationInsertions) }
+    if let citing { return .citation(citing.id) }
+    return .draft(dictationInsertions)
   }
 
   #if os(macOS)
@@ -1503,11 +1546,53 @@ public struct PromptInputField: View {
     questionStore.activeRequest
   }
 
+  private var questionKey: PromptInputQuestionDrafts.Key? {
+    questionRequest.map { .init(draftID: draftID, requestID: $0.id) }
+  }
+
+  /// Write through on every edit, even when the sheet leaves before the next view update.
+  private var questionSession: PromptInputQuestionSession {
+    get {
+      guard let key = questionKey, let drafts = questionStore.drafts else { return localQuestionSession }
+      return drafts.wrappedValue[key]
+    }
+    nonmutating set {
+      if let key = questionKey, let drafts = questionStore.drafts {
+        drafts.wrappedValue[key] = newValue
+      } else {
+        localQuestionSession = newValue
+      }
+    }
+  }
+
+  private func clearQuestionDraft() {
+    questionAutoAdvanceTask?.cancel()
+    if let key = questionKey { questionStore.drafts?.wrappedValue.remove(key) }
+  }
+
   /// The question on screen. Until the session catches up with a new request, its first.
   private var activeQuestion: AskUserQuestion? {
     guard let questionRequest else { return nil }
     let index = questionSession.requestID == questionRequest.id ? questionSession.index : 0
     return questionRequest.questions[min(index, questionRequest.questions.count - 1)]
+  }
+
+  /// The question VoiceOver is brought to, for a host that keeps its drafts.
+  private var voiceOverQuestion: PromptInputVoiceOverTarget? {
+    guard questionStore.drafts != nil, let questionKey, let activeQuestion else { return nil }
+    return .question(questionKey, activeQuestion.id)
+  }
+
+  /// Once what it goes to is there.
+  private func moveVoiceOver(to target: PromptInputVoiceOverTarget?) {
+    voiceOverTask?.cancel()
+    // Dictating, the question and the field are both hidden from it.
+    guard let target, isDictating == false else { return }
+    voiceOverTask = Task { @MainActor in
+      try? await Task.sleep(for: focusDelay)
+      guard Task.isCancelled == false else { return }
+      if target == .field { voiceOverRequestID += 1 } else { voiceOver = target }
+    }
   }
 
   private var asksPlainly: Bool { chatTheme.composer.questionStyle == .plain }
@@ -1528,7 +1613,10 @@ public struct PromptInputField: View {
     if let activeQuestion {
       return Binding(
         get: { questionSession.draft(for: activeQuestion).customAnswer },
-        set: { questionSession.setCustomAnswer($0, for: activeQuestion) }
+        set: {
+          questionAutoAdvanceTask?.cancel()
+          questionSession.setCustomAnswer($0, for: activeQuestion)
+        }
       )
     }
     if citing != nil {
@@ -1599,6 +1687,7 @@ public struct PromptInputField: View {
     #if os(iOS)
     dismissKeyboard()
     #endif
+    clearQuestionDraft()
     questionStore.onSubmit(answers)
   }
 
@@ -2039,6 +2128,7 @@ public struct StandardPromptInputStyle: PromptInputStyle {
 private struct StandardPromptInput: View {
   let configuration: PromptInputStyleConfiguration
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.chatTheme) private var chatTheme
   @Environment(\.promptInputQuestion) private var questionStore
 
@@ -2150,15 +2240,15 @@ private struct StandardPromptInput: View {
       }
     }
     .padding(.horizontal, isExpanded || chatTheme.composer.fill != nil ? 0 : compactInset)
-    .animation(.smooth(duration: 0.3), value: isExpanded)
+    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isExpanded)
     // Out here, so the glass grows and shrinks with the question rather than snapping to its size.
-    .animation(.smooth(duration: 0.4), value: questionStore.activeRequest?.id)
+    .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: questionStore.activeRequest?.id)
     .padding(.bottom, bottomInset)
     .promptInputDictationPrompt()
     // The bar keeps room above the composer for the cards, so accessories and the scroll-to-latest
     // arrow ride above them and the conversation's last line clears them.
     .padding(.top, showsPeek ? PromptInputAttachmentPeekLayout.reservedHeight : 0)
-    .animation(.smooth(duration: 0.3), value: showsPeek)
+    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsPeek)
     .sensoryFeedback(.impact(weight: .light), trigger: configuration.attachments.wrappedValue.count) { old, new in
       new > old
     }
@@ -2625,15 +2715,7 @@ private struct ChatComposerModifier: ViewModifier {
           // In the conversation's column, centered in a wide window.
           .frame(maxWidth: conversationColumnWidth)
           .frame(maxWidth: .infinity)
-          .background {
-            GeometryReader { proxy in
-              Color.clear
-                .onAppear { updateMeasuredHeight(proxy.size.height) }
-                .onChange(of: proxy.size.height) { _, newHeight in
-                  updateMeasuredHeight(newHeight)
-                }
-            }
-          }
+          .onGeometryChange(for: CGFloat.self, of: \.size.height) { updateMeasuredHeight($0) }
       }
       .overlay(alignment: .bottom) { accessoryLayer }
       .overlay(alignment: .bottom) {

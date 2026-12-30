@@ -3,6 +3,23 @@ import AIKit
 
 /// A turn's work in the words of the app, for `conversationWorkLines(_:)`.
 public struct ConversationWork: Equatable, Sendable {
+  public enum Style: Sendable {
+    case lines
+    /// One disclosure with the latest activity, then the completed summary.
+    case oneLine
+  }
+
+  public struct PreviewContext: Sendable {
+    /// Nil while waiting for the assistant's first message.
+    public let messageID: String?
+    public let line: Line
+    /// The header's stretch of work, or just this line inside the disclosure.
+    public let lines: [Line]
+    public let isCurrent: Bool
+    /// True in the opened list, never in the header itself.
+    public let isExpanded: Bool
+  }
+
   /// One thing the turn did or is doing.
   public struct Line: Equatable, Sendable {
     /// What it says while it is the last one: "Making slide 4".
@@ -14,12 +31,20 @@ public struct ConversationWork: Equatable, Sendable {
     /// It says that the turn goes on and nothing else ("Thinking"). The line after it takes its place, and it is never
     /// in the opened list.
     public var isPassing: Bool
+    /// Contributing tool call IDs and the app's item IDs, in source order.
+    public var calls: [String]
+    public var itemIDs: [String]
 
-    public init(_ text: String, finished: String? = nil, note: String? = nil, isPassing: Bool = false) {
+    public init(
+      _ text: String, finished: String? = nil, note: String? = nil, isPassing: Bool = false,
+      calls: [String] = [], itemIDs: [String] = []
+    ) {
       self.text = text
       self.finished = finished
       self.note = note
       self.isPassing = isPassing
+      self.calls = calls
+      self.itemIDs = itemIDs
     }
   }
 
@@ -30,12 +55,23 @@ public struct ConversationWork: Equatable, Sendable {
   /// When the turn began and ended, where the app keeps that. A turn this conversation saw from its start is timed here.
   public var started: Date?
   public var ended: Date?
+  /// A completed turn's summary in place of its duration.
+  public var title: String?
+  public var style: Style
+  /// The current line is waiting for someone, not actively working.
+  public var isWaiting: Bool
 
-  public init(lines: [Line], isStopped: Bool = false, started: Date? = nil, ended: Date? = nil) {
+  public init(
+    lines: [Line], isStopped: Bool = false, started: Date? = nil, ended: Date? = nil,
+    title: String? = nil, style: Style = .lines, isWaiting: Bool = false
+  ) {
     self.lines = lines
     self.isStopped = isStopped
     self.started = started
     self.ended = ended
+    self.title = title
+    self.style = style
+    self.isWaiting = isWaiting
   }
 }
 
@@ -51,7 +87,13 @@ private struct TurnWorkKey: EnvironmentKey {
   static let defaultValue: TurnWork? = nil
 }
 
+private struct WorkLinePreview: Sendable {
+  let render: @MainActor (ConversationWork.PreviewContext) -> AnyView
+}
+
 extension EnvironmentValues {
+  @Entry fileprivate var workLinePreview: WorkLinePreview? = nil
+
   var conversationWork: ConversationWorkReader? {
     get { self[ConversationWorkKey.self] }
     set { self[ConversationWorkKey.self] = newValue }
@@ -65,6 +107,13 @@ extension EnvironmentValues {
 }
 
 public extension View {
+  /// Adds the app's artwork to a one-line header and to the steps inside its disclosure.
+  func conversationWorkLinePreview<Preview: View>(
+    @ViewBuilder _ preview: @escaping @MainActor (ConversationWork.PreviewContext) -> Preview
+  ) -> some View {
+    environment(\.workLinePreview, WorkLinePreview { context in AnyView(preview(context)) })
+  }
+
   /// Shows a turn's work as plain lines in the app's own words, for a chat whose people don't want to follow the tools.
   ///
   /// The lines are there from the moment a message is sent, each under the last, with a circular loader after the one
@@ -108,6 +157,10 @@ struct TurnWork: Equatable {
 
   /// The message that asked for it, which is there before the reply is.
   var key: String
+  var messageID: String?
+  var style: ConversationWork.Style = .lines
+  var title: String?
+  var isWaiting = false
   /// The lines of each stretch, by the place of its part in the message.
   var stretches: [Int: [ConversationWork.Line]] = [:]
   /// The stretch going on.
@@ -126,6 +179,20 @@ struct TurnWork: Equatable {
   var parts: [ChatMessagePart] = []
   var started: Date?
   var ended: Date?
+
+  var currentLine: ConversationWork.Line? { going.flatMap { stretches[$0]?.last } }
+
+  var headerPreview: ConversationWork.PreviewContext? {
+    let lines: [ConversationWork.Line]
+    if let going {
+      lines = stretches[going] ?? []
+    } else {
+      guard let last = stretches.keys.filter({ stretches[$0]?.contains { !$0.isPassing } == true }).max() else { return nil }
+      lines = stretches[last]?.filter { !$0.isPassing } ?? []
+    }
+    guard let line = lines.last else { return nil }
+    return .init(messageID: messageID, line: line, lines: lines, isCurrent: going != nil, isExpanded: false)
+  }
 
   static func part(_ place: Int) -> ChatMessagePart {
     .data(.init(type: partType, id: String(place), data: .null))
@@ -154,7 +221,8 @@ struct TurnWork: Equatable {
   /// rather than being drawn again.
   /// - Parameter splitting: The `data-*` parts that work goes on below, as it does below words.
   static func display(
-    _ messages: [ChatMessage], status: ChatStatus, splitting: Set<String> = [], work: (_ reply: ChatMessage?) -> ConversationWork
+    _ messages: [ChatMessage], status: ChatStatus, splitting: Set<String> = [], visibleTools: Set<String> = [],
+    work: (_ reply: ChatMessage?) -> ConversationWork
   ) -> (messages: [ChatMessage], turns: [String: TurnWork]) {
     var turns: [String: TurnWork] = [:]
     let isBusy = status == .submitted || status == .streaming
@@ -165,7 +233,9 @@ struct TurnWork: Equatable {
         continue
       }
       let key = index > 0 ? messages[index - 1].id : message.id
-      let (parts, turn) = turn(of: message, key: key, isRunning: isBusy && index == messages.count - 1, splitting: splitting, work: work)
+      let (parts, turn) = turn(
+        of: message, key: key, isRunning: isBusy && index == messages.count - 1,
+        splitting: splitting, visibleTools: visibleTools, work: work)
       guard parts.contains(where: { if case .stepStart = $0 { false } else { true } }) else { continue }
       var plain = message
       plain.parts = parts
@@ -175,9 +245,12 @@ struct TurnWork: Equatable {
     if messages.last?.role != .assistant, isBusy || !messages.isEmpty {
       let waiting = work(nil), key = key(of: messages)
       if isBusy {
-        turns[rowID] = TurnWork(key: key, stretches: [0: shownLines(of: waiting)], going: 0, isRunning: true)
+        let lines = shownLines(of: waiting)
+        turns[rowID] = TurnWork(
+          key: key, style: waiting.style, isWaiting: waiting.isWaiting, stretches: [0: lines], going: 0,
+          entries: waiting.style == .oneLine ? lines.filter { !$0.isPassing }.map(Entry.line) : [], isRunning: true)
       } else if waiting.isStopped {
-        turns[rowID] = TurnWork(key: key, showsHeader: true, isStopped: true, started: waiting.started, ended: waiting.ended)
+        turns[rowID] = TurnWork(key: key, style: waiting.style, showsHeader: true, isStopped: true, started: waiting.started, ended: waiting.ended)
       }
       if turns[rowID] != nil { shown.append(ChatMessage(id: rowID, role: .assistant, parts: [part(0)])) }
     }
@@ -195,8 +268,11 @@ struct TurnWork: Equatable {
   }
 
   private static func turn(
-    of message: ChatMessage, key: String, isRunning: Bool, splitting: Set<String>, work: (_ reply: ChatMessage?) -> ConversationWork
+    of message: ChatMessage, key: String, isRunning: Bool, splitting: Set<String>, visibleTools: Set<String>,
+    work: (_ reply: ChatMessage?) -> ConversationWork
   ) -> (parts: [ChatMessagePart], turn: TurnWork) {
+    let whole = work(message)
+    let compact = whole.style == .oneLine
     // The first place is the header's, whether or not there is one.
     var parts: [ChatMessagePart] = [.stepStart]
     var stretches: [(place: Int, work: [ChatMessagePart])] = [(0, [])]
@@ -218,6 +294,8 @@ struct TurnWork: Equatable {
         words.append((parts.count, stretches.count - 1, text.text))
         parts.append(part)
         isSplit = true
+      case .tool(let tool) where compact && visibleTools.contains(tool.toolName):
+        parts.append(part)
       case _ where isWork(part):
         isAnswering = false
         stretch()
@@ -241,8 +319,9 @@ struct TurnWork: Equatable {
       stretch.parts = parts
       return work(stretch)
     }
-    let whole = said(in: message.parts)
-    var turn = TurnWork(key: key, isRunning: isRunning, isStopped: whole.isStopped && !isRunning, parts: message.parts, started: whole.started, ended: whole.ended)
+    var turn = TurnWork(
+      key: key, messageID: message.id, style: whole.style, title: whole.title, isWaiting: whole.isWaiting,
+      isRunning: isRunning, isStopped: whole.isStopped && !isRunning, parts: message.parts, started: whole.started, ended: whole.ended)
     // A finished stretch may have done nothing but think.
     for (index, stretch) in stretches.enumerated() where !stretch.work.isEmpty || (isWorking && index == stretches.count - 1) {
       turn.stretches[stretch.place] = shownLines(of: said(in: stretch.work))
@@ -253,8 +332,8 @@ struct TurnWork: Equatable {
     // The last words, and all that came with them, are the reply. What was said before more work goes in with it.
     let reply = words.last?.stretch
     if !isWorking { turn.replyPlace = words.first { $0.stretch == reply }?.place }
-    if stretches.contains(where: { isKept($0.place) && $0.place != turn.going }) {
-      for (index, stretch) in stretches.enumerated() where stretch.place != turn.going {
+    if stretches.contains(where: { isKept($0.place) && (compact || $0.place != turn.going) }) {
+      for (index, stretch) in stretches.enumerated() where compact || stretch.place != turn.going {
         turn.entries += (turn.stretches[stretch.place] ?? []).filter { !$0.isPassing }.map(Entry.line)
         for said in words where said.stretch == index && said.stretch != reply {
           turn.entries.append(.words(said.text))
@@ -266,7 +345,7 @@ struct TurnWork: Equatable {
     turn.hasMore = parts.dropFirst().contains { if case .stepStart = $0 { false } else { true } }
 
     if isRunning || turn.showsHeader { parts[0] = part(0) }
-    for stretch in stretches.dropFirst() where isRunning { parts[stretch.place] = part(stretch.place) }
+    for stretch in stretches.dropFirst() where isRunning && !compact { parts[stretch.place] = part(stretch.place) }
     // Folded words close while the turn runs; after it there is nothing left of them to draw.
     if !isRunning { for place in turn.folded { parts[place] = .stepStart } }
     return (parts, turn)
@@ -411,10 +490,16 @@ struct TurnWorkView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var measured: TimeInterval?
 
-  private var isShown: Bool { turn.going == 0 || turn.showsHeader }
+  private var isShown: Bool { turn.going == 0 || turn.showsHeader || turn.currentLine != nil && turn.style == .oneLine }
 
   var body: some View {
-    TurnWorkRoom(bottom: isShown && turn.hasMore ? TurnWorkMotion.gap : 0) { work }
+    TurnWorkRoom(bottom: isShown && turn.hasMore ? TurnWorkMotion.gap : 0) {
+      if turn.style == .oneLine {
+        if isShown { compactWork }
+      } else {
+        work
+      }
+    }
       .animation(reduceMotion ? nil : TurnWorkMotion.move, value: isShown)
       .animation(reduceMotion ? nil : TurnWorkMotion.move, value: turn.showsHeader)
       .onChange(of: TurnRun(key: turn.key, isRunning: turn.isRunning), initial: true) { was, run in
@@ -425,6 +510,41 @@ struct TurnWorkView: View {
         }
         measured = TurnWorkTimes.duration(of: run.key)
       }
+  }
+
+  @ViewBuilder private var compactWork: some View {
+    if turn.entries.isEmpty {
+      compactLabel.frame(maxWidth: .infinity, alignment: .leading)
+    } else {
+      TurnWorkFoldView(isPlain: true) {
+        compactLabel
+      } content: {
+        WorkList(turn: turn, words: words)
+      }
+    }
+  }
+
+  private var compactLabel: some View {
+    HStack(spacing: 8) {
+      if let context = turn.headerPreview {
+        WorkPreview(context: context)
+      }
+      if let current = turn.currentLine {
+        Text(current.text).lineLimit(1).monospacedDigit().accessibilityAddTraits(.updatesFrequently)
+        if !turn.isWaiting { CircularLoader(size: 13) }
+      } else if turn.showsHeader {
+        if let title = turn.title, !turn.isStopped {
+          Text(title).foregroundStyle(.secondary).lineLimit(1)
+        } else {
+          TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            Text(ToolWorkPresentation.turnWorkLabel(
+              duration: turn.duration(at: timeline.date, measured: measured), isStopped: turn.isStopped))
+              .monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+          }
+        }
+      }
+    }
+    .font(.body)
   }
 
   private var work: some View {
@@ -446,7 +566,7 @@ struct TurnWorkView: View {
       if turn.entries.isEmpty {
         Text(label).font(.body).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
       } else {
-        TurnWorkFoldView(label: label, isPlain: true) { WorkList(entries: turn.entries, words: words) }
+        TurnWorkFoldView(label: label, isPlain: true) { WorkList(turn: turn, words: words) }
       }
     }
   }
@@ -625,21 +745,54 @@ struct WorkMinutes: View {
   }
 }
 
+private struct WorkPreview: View {
+  let context: ConversationWork.PreviewContext
+  @Environment(\.workLinePreview) private var preview
+
+  private enum Source: Hashable {
+    case header(String?)
+    case step(String?, calls: [String], items: [String])
+  }
+
+  private var source: Source {
+    // The host animates changes within a header's pile; only the expanded steps change identity with their sources.
+    context.isExpanded
+      ? .step(context.messageID, calls: context.line.calls, items: context.line.itemIDs)
+      : .header(context.messageID)
+  }
+
+  var body: some View {
+    if let preview {
+      preview.render(context)
+        .fixedSize()
+        .id(source)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+  }
+}
+
 /// What the header opens to: all of the lines, and what was said between them.
 private struct WorkList: View {
-  let entries: [TurnWork.Entry]
+  let turn: TurnWork
   let words: (String) -> AnyView
 
   @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 22
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+      ForEach(Array(turn.entries.enumerated()), id: \.offset) { index, entry in
         switch entry {
         case .line(let line):
-          HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(line.finished ?? line.text).frame(maxWidth: .infinity, alignment: .leading)
-            if let note = line.note { Text(note) }
+          let current = index == turn.entries.count - 1 && turn.currentLine?.isPassing == false && turn.style == .oneLine
+          HStack(spacing: 8) {
+            if turn.style == .oneLine {
+              WorkPreview(context: .init(messageID: turn.messageID, line: line, lines: [line], isCurrent: current, isExpanded: true))
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+              Text(current ? line.text : line.finished ?? line.text).frame(maxWidth: .infinity, alignment: .leading)
+              if let note = line.note { Text(note) }
+            }
           }
           .font(.body)
           .foregroundStyle(.secondary)
@@ -656,9 +809,10 @@ private struct WorkList: View {
 /// A turning arc, for something that takes a moment.
 struct CircularLoader: View {
   var size: CGFloat = 16
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    TimelineView(.animation) { timeline in
+    TimelineView(.animation(paused: reduceMotion)) { timeline in
       let turn = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.8) / 0.8
       ZStack {
         Circle().strokeBorder(.primary.opacity(0.13), lineWidth: 1.8)

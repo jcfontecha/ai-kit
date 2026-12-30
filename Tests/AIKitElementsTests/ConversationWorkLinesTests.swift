@@ -213,6 +213,62 @@ final class ConversationWorkLinesTests: XCTestCase {
     XCTAssertEqual(shown([asked, reply([waiting])], .ready).messages.last?.parts, [.stepStart, waiting])
   }
 
+  func testOneLineKeepsSourcesAndFailuresAcrossStreamingAndReplay() throws {
+    let merged = ConversationWork.Line("Making", finished: "Made two", note: "One failed", calls: ["a1", "a2"], itemIDs: ["x", "y"])
+    let current = ConversationWork.Line("Checking", calls: ["a3"], itemIDs: ["y"])
+    let answer = ChatMessagePart.data(.init(type: "data-answer", data: .null))
+    let parts = [tool("a1"), tool("a2", .outputError(errorText: "No")), answer, tool("a3")]
+    func display(_ parts: [ChatMessagePart], _ status: ChatStatus) -> (messages: [ChatMessage], turns: [String: TurnWork]) {
+      TurnWork.display([asked, reply(parts)], status: status, splitting: ["data-answer"]) { message in
+        let calls: [String] = message?.parts.compactMap { if case .tool(let call) = $0 { call.toolCallID } else { nil } } ?? []
+        return .init(lines: [merged, current].filter { calls.contains($0.calls[0]) }, title: "Steps", style: .oneLine)
+      }
+    }
+    let live = display(parts, .streaming)
+    let turn = try XCTUnwrap(live.turns["a"])
+    XCTAssertEqual(turn.messageID, "a")
+    XCTAssertEqual(turn.currentLine, current)
+    XCTAssertEqual(turn.headerPreview?.lines, [current])
+    XCTAssertEqual(turn.headerPreview?.isCurrent, true)
+    XCTAssertEqual(turn.entries, [.line(merged), .line(current)])
+    XCTAssertEqual(live.messages.last?.parts, [TurnWork.part(0), answer, .stepStart])
+    let replay = display(parts + [text("Done")], .ready)
+    XCTAssertEqual(replay.turns["a"]?.entries, turn.entries)
+    XCTAssertNil(replay.turns["a"]?.currentLine)
+    XCTAssertEqual(replay.turns["a"]?.title, "Steps")
+    XCTAssertEqual(replay.turns["a"]?.headerPreview?.line, current)
+    XCTAssertEqual(replay.turns["a"]?.headerPreview?.lines, [current])
+    XCTAssertEqual(replay.turns["a"]?.headerPreview?.isCurrent, false)
+    XCTAssertEqual(replay.turns["a"]?.headerPreview?.isExpanded, false)
+    XCTAssertEqual(replay.messages.last?.parts, [TurnWork.part(0), answer, .stepStart, text("Done")])
+  }
+
+  func testOneLineKeepsCustomToolsAndAnswerToolsOutsideTheWork() {
+    let custom = tool("card"), answer = tool("show")
+    let parts = [tool("search"), custom, answer, row, text("Here")]
+    let shown = TurnWork.display([asked, reply(parts)], status: .ready, visibleTools: ["card", "show"]) { message in
+      let lines = (message?.parts ?? []).compactMap { part -> ConversationWork.Line? in
+        guard case .tool(let tool) = part else { return nil }
+        return .init(tool.toolName)
+      }
+      return .init(lines: lines, style: .oneLine)
+    }
+    XCTAssertEqual(shown.messages.last?.parts, [TurnWork.part(0), custom, answer, row, text("Here")])
+    XCTAssertEqual(lines(shown.turns["a"]), ["search"])
+  }
+
+  func testWaitingLineDoesNotInventHistoryOrAnAssistantID() throws {
+    let waiting = ConversationWork.Line("Waiting", isPassing: true)
+    let shown = TurnWork.display([asked], status: .submitted) { _ in .init(lines: [waiting], style: .oneLine, isWaiting: true) }
+    let turn = try XCTUnwrap(shown.turns[TurnWork.rowID])
+    XCTAssertNil(turn.messageID)
+    XCTAssertTrue(turn.isWaiting)
+    XCTAssertEqual(turn.currentLine, waiting)
+    XCTAssertTrue(turn.entries.isEmpty)
+    XCTAssertEqual(ConversationWork(lines: []).style, .lines)
+    XCTAssertTrue(waiting.calls.isEmpty && waiting.itemIDs.isEmpty)
+  }
+
   func testTheTimeStandsThereFromTheFirstMinute() {
     XCTAssertNil(WorkMinutes.label(59.9))
     XCTAssertEqual(WorkMinutes.label(60), "1 min")

@@ -310,10 +310,10 @@ extension WorkLogRow where DetailContent == EmptyView {
 /// T3 Code–style turn fold header (`Worked for 1m 15s >` above a hairline divider) that
 /// collapses all intermediate work, reasoning, and commentary of a completed turn and
 /// leaves only the final response visible until expanded.
-struct TurnWorkFoldView<Content: View>: View {
-  let label: String
+struct TurnWorkFoldView<Label: View, Content: View>: View {
   /// As tall as a line of the reply, with nothing under it.
   var isPlain = false
+  @ViewBuilder let label: () -> Label
   @ViewBuilder let content: () -> Content
 
   @Environment(\.conversationWillResizeRow) private var willResizeRow
@@ -331,16 +331,24 @@ struct TurnWorkFoldView<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, isPlain ? 12 : 10)
     } label: {
-      Text(label)
+      label()
+    }
+    .disclosureGroupStyle(FlatWorkDisclosureStyle(inlineChevron: true, showsHeaderDivider: isPlain == false, isPlain: isPlain))
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+extension TurnWorkFoldView {
+  init(label: String, isPlain: Bool = false, @ViewBuilder content: @escaping () -> Content) where Label == AnyView {
+    self.init(isPlain: isPlain, label: {
+      AnyView(Text(label)
         .font(.body)
         .monospacedDigit()
         .foregroundStyle(.secondary)
         // The seconds run on; they don't fade over one another.
         .id(isPlain ? label : nil)
-        .transition(.identity)
-    }
-    .disclosureGroupStyle(FlatWorkDisclosureStyle(inlineChevron: true, showsHeaderDivider: isPlain == false, isPlain: isPlain))
-    .frame(maxWidth: .infinity, alignment: .leading)
+        .transition(.identity))
+    }, content: content)
   }
 }
 

@@ -580,12 +580,13 @@ struct PromptInputDictationPromptKey: PreferenceKey {
 }
 
 private struct PromptInputDictationPromptModifier: ViewModifier {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var prompt: PromptInputDictationPrompt?
 
   func body(content: Content) -> some View {
     content
       .onPreferenceChange(PromptInputDictationPromptKey.self) { prompt in
-        withAnimation(.smooth(duration: 0.3)) { self.prompt = prompt }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { self.prompt = prompt }
       }
       // Behind the composer, so its glass sits on the blur. There only while it shows something: the
       // blur's paused animators kept under every resting composer stall XCTest's wait for an idle app.
@@ -604,6 +605,7 @@ private struct PromptInputDictationPromptModifier: ViewModifier {
 /// dotted line.
 struct PromptInputDictationWaveform: View {
   let dictation: PromptInputDictation
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private let pitch: CGFloat = 4
   private let barWidth: CGFloat = 1.5
@@ -612,10 +614,10 @@ struct PromptInputDictationWaveform: View {
   var body: some View {
     let isRecording = dictation.phase == .recording
     // As often as it takes to scroll smoothly: the glass around it is drawn again each time.
-    TimelineView(.animation(minimumInterval: 1 / 30, paused: isRecording == false)) { timeline in
+    TimelineView(.animation(minimumInterval: 1 / 30, paused: !isRecording || reduceMotion)) { timeline in
       let levels = dictation.levels
       // How far the bars have scrolled toward the next reading.
-      let progress = isRecording
+      let progress = isRecording && !reduceMotion
         ? min(max(timeline.date.timeIntervalSince(dictation.newestLevelDate) / PromptInputDictation.levelInterval, 0), 1)
         : 0
       Canvas { context, size in
@@ -623,7 +625,7 @@ struct PromptInputDictationWaveform: View {
         while true {
           let x = size.width - barWidth / 2 - (CGFloat(slot) + progress) * pitch
           guard x > -barWidth else { break }
-          let index = levels.count - 1 - slot
+          let index = levels.count - 1 - (reduceMotion ? 0 : slot)
           let level = index >= 0 ? levels[index] : 0
           let height = barWidth + (size.height - barWidth) * level
           let bar = CGRect(x: x - barWidth / 2, y: (size.height - height) / 2, width: barWidth, height: height)

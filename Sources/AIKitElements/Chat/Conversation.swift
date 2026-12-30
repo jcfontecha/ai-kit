@@ -32,6 +32,8 @@ public struct Conversation<MessageView: View>: View {
   @Environment(\.conversationTopOverlayHeight) private var topOverlayHeight
   @Environment(\.conversationScrollToLatestRequest) private var scrollToLatestRequest
   @Environment(\.conversationWork) private var work
+  @Environment(\.assistantMessageToolRenderers) private var toolRenderers
+  @Environment(\.assistantMessageToolGroupingOverride) private var groupingOverride
 
   #if !os(iOS)
   @State private var position = ScrollPosition(edge: .bottom)
@@ -268,8 +270,10 @@ public struct Conversation<MessageView: View>: View {
   private var display: (messages: [ChatMessage], turns: [String: TurnWork]) {
     let shown = messages.filter { $0.role != .system }
     guard let work else { return (shown, [:]) }
+    let grouping = groupingOverride.resolve(in: theme)
     return TurnWork.display(
-      shown, status: status, splitting: theme.tool.defaultGrouping?.alwaysVisibleDataTypes ?? [], work: work.work)
+      shown, status: status, splitting: grouping?.alwaysVisibleDataTypes ?? [],
+      visibleTools: Set(toolRenderers.keys).union(grouping?.answerToolNames ?? []), work: work.work)
   }
 
   private var turnTiming: TurnTiming {
